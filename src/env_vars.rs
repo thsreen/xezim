@@ -467,7 +467,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_FST_FLUSH_SECS",
-        "FST: write the in-memory value-change block to disk every N wall seconds (default 2; 0 = only at 64 MB)",
+        "FST: write the in-memory value-change block to disk every N wall seconds, whatever changed (default: after 2 s once the changes are worth a block, 60 s at most; 0 = only at 64 MB)",
     ),
     (
         "XEZIM_FST_KILL_AT",
@@ -1103,7 +1103,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_TWO_STATE",
-        "Two-state u64 fast path: 0 disables (default on)",
+        "Two-state u64 fast path: 0 disables (default on; always off in a run with UPF)",
     ),
     (
         "XEZIM_UNRESOLVED_DUMP",

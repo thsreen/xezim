@@ -479,6 +479,11 @@ const SYNC_WAKE_MARKER: &str = "$__xz_sync_wake";
 /// IEEE 1801-2024 §9.6.7: the UPF power-up glue calls this with a released
 /// variable to re-run the level-sensitive blocks that write it.
 const UPF_REEVAL_TASK: &str = "$__xz_upf_reeval";
+/// IEEE 1801-2024 §4.4: the UPF glue calls this with an operation (0 power
+/// down, 1 power up, 2 re-evaluate the writers) and a whole array. It answers
+/// 1 when it did the operation for every element, and 0 when the glue has to
+/// do it element by element; see `upf_array`.
+const UPF_ARRAY_FUNCTION: &str = "$__xz_upf_array";
 
 /// §21.2.1.7 `%m` bookkeeping: an `m_scope_stack` entry starting with
 /// `M_ROOT_MARK` carries the absolute declaring path of the running
@@ -633,9 +638,7 @@ macro_rules! write_sig_done {
             && (!$self.active_force_exprs.is_empty() || !$self.proc_assign_exprs.is_empty())
             && __wsig_id < $self.active_force_signal_epochs.len()
         {
-            $self.active_force_signal_epochs[__wsig_id] =
-                $self.active_force_signal_epochs[__wsig_id].wrapping_add(1);
-            $self.force_epoch_gen = $self.force_epoch_gen.wrapping_add(1);
+            $self.bump_force_epoch(__wsig_id);
         }
         // Incremental VCD: mark this write dirty (no-op when the dump is off
         // or the full scan is forced). Superset-safe — the flush re-checks
@@ -1242,6 +1245,42 @@ pub struct Simulator {
     refresh_scratch_a: Vec<bool>,
     #[serde(skip)]
     refresh_scratch_b: Vec<bool>,
+    /// Which `active_force_exprs` entries read each signal, for
+    /// `refresh_active_forces`; dropped whenever that list changes.
+    #[serde(skip)]
+    force_readers: Option<HashMap<usize, Vec<u32>>>,
+    /// The signals whose write generation advanced since
+    /// `refresh_active_forces` last looked (`bump_force_epoch`), and whether
+    /// it has to look at every force instead.
+    #[serde(skip)]
+    force_epoch_log: Vec<usize>,
+    #[serde(skip)]
+    force_rescan: bool,
+    /// Entries `refresh_active_forces` has looked at (`[PROF]`): it grows
+    /// with the forces, not with their square.
+    #[serde(skip)]
+    active_force_scans: u64,
+    /// Whether blocks may run on the two-state executor: not with
+    /// `XEZIM_TWO_STATE=0`, and never in a run with UPF, whose powered-off
+    /// logic holds x that the executor would have to give up on every time.
+    #[serde(skip)]
+    two_state_on: bool,
+    /// The run has power intent, so whole blocks can be powered down.
+    #[serde(skip)]
+    upf_run: bool,
+    /// Per edge block, whether everything it writes is forced to x and
+    /// nothing else sees it run (`edge_block_powered_off`), as decided at
+    /// `powered_off_seen`.
+    #[serde(skip)]
+    powered_off_blocks: Vec<PoweredOff>,
+    #[serde(skip)]
+    powered_off_seen: (u64, u64),
+    /// Bumped when an armed force takes a new value.
+    #[serde(skip)]
+    force_value_gen: u64,
+    /// Edge block runs left out because the block is powered off (`[PROF]`).
+    #[serde(skip)]
+    powered_off_skips: u64,
     /// §10.6.2: the comb entries that write each signal, by entry index in
     /// table order, for re-driving a released net. Built at the first
     /// release from `comb_entries` (whose read and write lists are fixed once
@@ -6343,6 +6382,7 @@ mod coverage_state;
 mod dpi_types;
 mod method_tiering;
 mod packed_mem;
+mod powered_off;
 mod process_state;
 mod rand_state;
 mod run_options;
@@ -6360,6 +6400,7 @@ use coverage_state::*;
 use dpi_types::*;
 pub use method_tiering::*;
 pub(crate) use packed_mem::*;
+use powered_off::*;
 pub(crate) use process_state::*;
 pub use rand_state::*;
 pub use run_options::*;

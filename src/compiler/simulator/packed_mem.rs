@@ -75,6 +75,12 @@ pub(crate) struct PackedSeg {
     cell: u32,
     /// Declared element width in bits (`1..=PACKED_MAX_WIDTH`).
     pub(super) width: u32,
+    /// What the stored bits of the value and of the x/z plane are XORed
+    /// with: a cell of zero bytes reads as this pattern. An array that
+    /// starts all x therefore takes no memory for the cells nobody writes,
+    /// and still reads x from every one of them (IEEE 1800-2023 §6.8).
+    vinv: u64,
+    xinv: u64,
     /// Number of 64-bit words per plane (`1` for `<= 64`, `width.div_ceil(64)` for `> 64`).
     words: u16,
     /// `SEG_SIGNED` / `SEG_TWO_STATE` / `SEG_FORCED`.
@@ -89,6 +95,11 @@ const SEG_TWO_STATE: u8 = 2;
 /// consult `PackedMem::forced` before landing.
 const SEG_FORCED: u8 = 4;
 
+/// Every cell of the segment is under one `force` to x (IEEE 1801-2024
+/// §4.4, a powered-down memory; see `corrupt_segment`). `forced` lists none
+/// of them.
+const SEG_CORRUPT: u8 = 8;
+
 /// Zero bytes after every segment, so an 8-byte load or read-modify-write
 /// store at any plane start stays inside `data`.
 pub(super) const PACKED_PAD: usize = 16;
@@ -96,7 +107,11 @@ pub(super) const PACKED_PAD: usize = 16;
 /// Byte arena backing every admitted array (see `PACKED_BASE`).
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PackedMem {
+    /// Zero-filled up front to the reserved size (`reserve`), so that the
+    /// pages of cells nobody writes are never touched; `used` bytes of it
+    /// belong to segments.
     data: Vec<u8>,
+    used: usize,
     segs: Vec<PackedSeg>,
     /// Cells currently under `force` (only consulted for a segment carrying
     /// `SEG_FORCED`).
@@ -130,8 +145,9 @@ impl PackedMem {
         } else {
             (1u64 << width) - 1
         };
+        let bytes = count.checked_mul(cell as usize)?;
         let seg = PackedSeg {
-            base: self.data.len(),
+            base: self.used,
             count,
             vmask,
             xmask: if two_state { 0 } else { vmask },
@@ -143,26 +159,12 @@ impl PackedMem {
             plane,
             cell,
             width,
+            vinv: init.0 & vmask,
+            xinv: if two_state { 0 } else { init.1 & vmask },
             words: 1,
             flags: if signed { SEG_SIGNED } else { 0 } | if two_state { SEG_TWO_STATE } else { 0 },
         };
-        let (iv, ix) = (init.0 & seg.vmask, init.1 & seg.xmask);
-        let bytes = count.checked_mul(cell as usize)?;
-        if iv == 0 && ix == 0 {
-            self.data.resize(self.data.len() + bytes, 0);
-        } else {
-            let mut pattern = [0u8; 16];
-            pattern[..plane as usize].copy_from_slice(&iv.to_le_bytes()[..plane as usize]);
-            if !two_state {
-                pattern[plane as usize..cell as usize]
-                    .copy_from_slice(&ix.to_le_bytes()[..plane as usize]);
-            }
-            self.data.reserve(bytes + PACKED_PAD);
-            for _ in 0..count {
-                self.data.extend_from_slice(&pattern[..cell as usize]);
-            }
-        }
-        self.data.resize(self.data.len() + PACKED_PAD, 0);
+        self.take(bytes + PACKED_PAD);
         let first = PACKED_BASE | (self.segs.len() << PACKED_SEG_SHIFT);
         self.segs.push(seg);
         Some(first)
@@ -197,12 +199,33 @@ impl PackedMem {
         };
         let xmask = if two_state { 0 } else { vmask };
         // Keep wide segments 8-byte aligned for direct word loads/stores.
-        while !self.data.len().is_multiple_of(8) {
-            self.data.push(0);
+        self.used = self.used.next_multiple_of(8);
+        let mut iv = vec![0u64; words];
+        let mut ix = vec![0u64; words];
+        init.write_val_xz_words(&mut iv, &mut ix);
+        iv[words - 1] &= vmask;
+        if two_state {
+            ix.fill(0);
+        } else {
+            ix[words - 1] &= xmask;
         }
-        let base = self.data.len();
+        let bytes = count.checked_mul(cell as usize)?;
+        // A plane that is all zeros or all ones over the element is the
+        // pattern a zero cell reads as (`vinv`); any other is written out.
+        let uniform = |plane: &[u64]| {
+            let (last, rest) = plane.split_last()?;
+            if *last == 0 && rest.iter().all(|&w| w == 0) {
+                Some(0)
+            } else if *last == vmask && rest.iter().all(|&w| w == u64::MAX) {
+                Some(u64::MAX)
+            } else {
+                None
+            }
+        };
+        let inv = uniform(&iv).zip(uniform(&ix));
+        let (vinv, xinv) = inv.unwrap_or((0, 0));
         let seg = PackedSeg {
-            base,
+            base: self.used,
             count,
             vmask,
             xmask,
@@ -210,37 +233,21 @@ impl PackedMem {
             plane,
             cell,
             width,
+            vinv,
+            xinv,
             words: words_u16,
             flags: if signed { SEG_SIGNED } else { 0 } | if two_state { SEG_TWO_STATE } else { 0 },
         };
-        let mut iv = vec![0u64; words];
-        let mut ix = vec![0u64; words];
-        init.write_val_xz_words(&mut iv, &mut ix);
-        iv[words - 1] &= seg.vmask;
-        if two_state {
-            ix.fill(0);
-        } else {
-            ix[words - 1] &= seg.xmask;
-        }
-        let bytes = count.checked_mul(cell as usize)?;
-        if iv.iter().all(|&w| w == 0) && ix.iter().all(|&w| w == 0) {
-            self.data.resize(self.data.len() + bytes, 0);
-        } else {
-            let mut pattern = Vec::with_capacity(cell as usize);
-            for &w in &iv {
-                pattern.extend_from_slice(&w.to_le_bytes());
-            }
+        let base = self.take(bytes + PACKED_PAD);
+        if inv.is_none() {
             if !two_state {
-                for &w in &ix {
-                    pattern.extend_from_slice(&w.to_le_bytes());
-                }
+                iv.extend_from_slice(&ix);
             }
-            self.data.reserve(bytes + PACKED_PAD);
-            for _ in 0..count {
-                self.data.extend_from_slice(&pattern);
+            let pattern: Vec<u8> = iv.iter().flat_map(|w| w.to_le_bytes()).collect();
+            for at in self.data[base..base + bytes].chunks_exact_mut(pattern.len()) {
+                at.copy_from_slice(&pattern);
             }
         }
-        self.data.resize(self.data.len() + PACKED_PAD, 0);
         let first = PACKED_BASE | (self.segs.len() << PACKED_SEG_SHIFT);
         self.segs.push(seg);
         Some(first)
@@ -256,17 +263,31 @@ impl PackedMem {
     }
 
     pub(super) fn reserve(&mut self, bytes: usize) {
-        self.data.reserve(bytes);
+        // A zeroed allocation of this size comes straight from the system,
+        // which gives it memory page by page as it is written.
+        if self.data.is_empty() {
+            self.data = vec![0; bytes];
+        }
+    }
+
+    /// Claim the next `bytes` zero bytes and return where they start.
+    fn take(&mut self, bytes: usize) -> usize {
+        let base = self.used;
+        self.used += bytes;
+        if self.data.len() < self.used {
+            self.data.resize(self.used, 0);
+        }
+        base
     }
 
     /// Bytes held by the arena.
     pub(super) fn bytes(&self) -> usize {
-        self.data.len()
+        self.used
     }
 
     /// The cell bytes (for huge-page advice).
     pub(super) fn data(&self) -> &[u8] {
-        &self.data
+        &self.data[..self.used]
     }
 
     #[inline(always)]
@@ -292,8 +313,8 @@ impl PackedMem {
     pub(crate) fn raw(&self, id: usize) -> (u64, u64, u32) {
         match self.locate(id) {
             Some((seg, at)) => (
-                self.load8(at) & seg.vmask,
-                self.load8(at + seg.plane as usize) & seg.xmask,
+                (self.load8(at) ^ seg.vinv) & seg.vmask,
+                (self.load8(at + seg.plane as usize) ^ seg.xinv) & seg.xmask,
                 seg.width as u32,
             ),
             None => (0, 1, 1),
@@ -305,8 +326,8 @@ impl PackedMem {
     pub(crate) fn raw_signed(&self, id: usize) -> (u64, u64, u32, bool) {
         match self.locate(id) {
             Some((seg, at)) => (
-                self.load8(at) & seg.vmask,
-                self.load8(at + seg.plane as usize) & seg.xmask,
+                (self.load8(at) ^ seg.vinv) & seg.vmask,
+                (self.load8(at + seg.plane as usize) ^ seg.xinv) & seg.xmask,
                 seg.width as u32,
                 seg.flags & SEG_SIGNED != 0,
             ),
@@ -323,10 +344,84 @@ impl PackedMem {
             return false;
         };
         let seg = *seg;
-        if seg.flags & SEG_FORCED != 0 && self.forced.contains(&id) {
+        if self.holds(&seg, id) {
             return false;
         }
         self.store_at(&seg, at, v, x)
+    }
+
+    /// Whether cell `id` of `seg` is under a `force`.
+    #[inline(always)]
+    fn holds(&self, seg: &PackedSeg, id: usize) -> bool {
+        seg.flags & (SEG_FORCED | SEG_CORRUPT) != 0
+            && (seg.flags & SEG_CORRUPT != 0 || self.forced.contains(&id))
+    }
+
+    /// Whether some cell of segment `idx` is under a `force` of its own.
+    fn cell_forced_in(&self, idx: usize) -> bool {
+        self.forced.iter().any(|&f| packed_seg_idx(f) == idx)
+    }
+
+    /// IEEE 1801-2024 §4.4: force every cell of `id`'s segment to x (0 for a
+    /// two-state element) at once, as a `force` of each cell would. The
+    /// cells go back to the zero bytes that read as x, which gives their
+    /// memory back too. False, with nothing done, when a cell is under a
+    /// `force` of its own.
+    pub(super) fn corrupt_segment(&mut self, id: usize) -> bool {
+        let idx = packed_seg_idx(id);
+        let Some(&seg) = self.segs.get(idx) else {
+            return false;
+        };
+        if self.cell_forced_in(idx) {
+            return false;
+        }
+        if seg.flags & SEG_CORRUPT == 0 {
+            zero_bytes(&mut self.data[seg.base..seg.base + seg.count * seg.cell as usize]);
+            let s = &mut self.segs[idx];
+            s.vinv = 0;
+            s.xinv = if seg.xmask == 0 { 0 } else { u64::MAX };
+            s.flags |= SEG_CORRUPT;
+        }
+        true
+    }
+
+    /// Lift `corrupt_segment`: the cells keep their x (§10.6.2, a variable)
+    /// and take stores again. False, with nothing done, when a cell is under
+    /// a `force` of its own.
+    pub(super) fn restore_segment(&mut self, id: usize) -> bool {
+        let idx = packed_seg_idx(id);
+        let Some(seg) = self.segs.get_mut(idx) else {
+            return false;
+        };
+        if seg.flags & SEG_CORRUPT != 0 {
+            seg.flags &= !SEG_CORRUPT;
+            return true;
+        }
+        !self.cell_forced_in(idx)
+    }
+
+    /// Whether `id`'s whole segment is under `corrupt_segment`.
+    pub(super) fn segment_corrupt(&self, id: usize) -> bool {
+        self.segs
+            .get(packed_seg_idx(id))
+            .is_some_and(|seg| seg.flags & SEG_CORRUPT != 0)
+    }
+
+    /// Turn `corrupt_segment` into a `force` of each cell, so that a
+    /// statement can force or release one of them alone. The cells it then
+    /// lists, none when the segment was not corrupt.
+    pub(super) fn split_corrupt_segment(&mut self, id: usize) -> std::ops::Range<usize> {
+        let idx = packed_seg_idx(id);
+        match self.segs.get_mut(idx) {
+            Some(seg) if seg.flags & SEG_CORRUPT != 0 => {
+                seg.flags = (seg.flags & !SEG_CORRUPT) | SEG_FORCED;
+                let first = PACKED_BASE | (idx << PACKED_SEG_SHIFT);
+                let ids = first..first + seg.count;
+                self.forced.extend(ids.clone());
+                ids
+            }
+            _ => 0..0,
+        }
     }
 
     #[inline(always)]
@@ -336,7 +431,9 @@ impl PackedMem {
         } else {
             v & seg.vmask
         };
-        let nx = x & seg.xmask;
+        // As stored (see `PackedSeg::vinv`).
+        let nv = nv ^ (seg.vinv & seg.vmask);
+        let nx = (x ^ seg.xinv) & seg.xmask;
         let xat = at + seg.plane as usize;
         let ov = self.load8(at);
         let ox = self.load8(xat);
@@ -380,7 +477,7 @@ impl PackedMem {
 
     /// Whether any cell is under a `force` (§10.6.2).
     pub(crate) fn any_forced(&self) -> bool {
-        !self.forced.is_empty()
+        !self.forced.is_empty() || self.segs.iter().any(|seg| seg.flags & SEG_CORRUPT != 0)
     }
 
     /// §10.6.2 `release`: the cell keeps its value (a variable) and takes
@@ -396,8 +493,8 @@ impl PackedMem {
             return Value::new(1);
         };
         if seg.width <= 64 {
-            let v = self.load8(at) & seg.vmask;
-            let x = self.load8(at + seg.plane as usize) & seg.xmask;
+            let v = (self.load8(at) ^ seg.vinv) & seg.vmask;
+            let x = (self.load8(at + seg.plane as usize) ^ seg.xinv) & seg.xmask;
             let mut value = Value::from_inline(v, x, seg.width);
             value.is_signed = seg.flags & SEG_SIGNED != 0;
             return value;
@@ -405,7 +502,7 @@ impl PackedMem {
         let words = seg.words as usize;
         let mut vwords = Vec::with_capacity(words);
         for k in 0..words {
-            vwords.push(self.load8(at + k * 8));
+            vwords.push(self.load8(at + k * 8) ^ seg.vinv);
         }
         vwords[words - 1] &= seg.vmask;
         let mut xwords = if seg.flags & SEG_TWO_STATE != 0 {
@@ -414,7 +511,7 @@ impl PackedMem {
             let xat = at + seg.plane as usize;
             let mut xs = Vec::with_capacity(words);
             for k in 0..words {
-                xs.push(self.load8(xat + k * 8));
+                xs.push(self.load8(xat + k * 8) ^ seg.xinv);
             }
             xs[words - 1] &= seg.xmask;
             xs
@@ -444,6 +541,14 @@ impl PackedMem {
         } else {
             iv[words - 1] &= seg.vmask;
             ix[words - 1] &= seg.xmask;
+        }
+        // As stored (see `PackedSeg::vinv`): the bits above the width stay 0.
+        for k in 0..words {
+            let top = k == words - 1;
+            iv[k] ^= if top { seg.vinv & seg.vmask } else { seg.vinv };
+            if !two_state {
+                ix[k] ^= if top { seg.xinv & seg.xmask } else { seg.xinv };
+            }
         }
         let xat = at + seg.plane as usize;
         let mut changed = false;
@@ -486,7 +591,7 @@ impl PackedMem {
             };
             return self.set_raw(id, v, x);
         }
-        if seg.flags & SEG_FORCED != 0 && self.forced.contains(&id) {
+        if self.holds(&seg, id) {
             return false;
         }
         self.store_wide_at(&seg, at, val)
@@ -533,6 +638,31 @@ impl PackedMem {
         self.locate(id)
             .is_some_and(|(seg, _)| seg.flags & SEG_SIGNED != 0)
     }
+}
+
+/// Set `bytes` to zero. A large range gives its whole pages back to the
+/// system, which reads them as zero until they are written again.
+fn zero_bytes(bytes: &mut [u8]) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if bytes.len() >= 1 << 20 {
+        // A multiple of every Linux page size in use.
+        const PAGE: usize = 1 << 16;
+        let head = bytes.as_ptr().align_offset(PAGE);
+        let whole = (bytes.len() - head) / PAGE * PAGE;
+        let (start, rest) = bytes.split_at_mut(head);
+        let (pages, end) = rest.split_at_mut(whole);
+        // SAFETY: `pages` is a page-aligned range inside one heap block that
+        // is borrowed mutably here. Heap memory is private and anonymous, so
+        // Linux reads it as zero afterwards.
+        let freed = unsafe { libc::madvise(pages.as_mut_ptr().cast(), whole, libc::MADV_DONTNEED) };
+        if freed != 0 {
+            pages.fill(0);
+        }
+        start.fill(0);
+        end.fill(0);
+        return;
+    }
+    bytes.fill(0);
 }
 
 /// Bits `lo..=hi` of `dst` replaced by the low bits of `src` (a part-select

@@ -943,6 +943,7 @@ pub unsafe extern "C" fn vpi_put_value(
 /// release from C code, and release those made through the other names of its
 /// net, which a port connection joins to it.
 pub(super) fn lift_net_force(sim: &mut Simulator, id: usize) {
+    sim.split_powered_down_array(id);
     for &peer in vpi_api::port_net_peers(sim, id).as_deref().unwrap_or_default() {
         if peer != id && sim.forced_signals.contains_key(&peer) {
             let name = sim.name_for_id(peer).to_string();

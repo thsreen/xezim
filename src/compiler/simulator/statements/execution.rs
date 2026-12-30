@@ -2467,6 +2467,7 @@ impl Simulator {
                     let target = self.force_target(lvalue);
                     let vpi_target = target.as_ref().map(|(_, id)| *id);
                     if let Some((_, Some(id))) = &target {
+                        self.split_powered_down_array(*id);
                         self.note_late_override_hit(*id);
                     }
 
@@ -2648,6 +2649,9 @@ impl Simulator {
                     }
                     let target = self.force_target(lvalue);
                     let vpi_target = target.as_ref().map(|(_, id)| *id);
+                    if let Some((_, Some(id))) = &target {
+                        self.split_powered_down_array(*id);
+                    }
 
                     if is_release {
                         // Lift the FORCE layer. The proc-assign layer (if

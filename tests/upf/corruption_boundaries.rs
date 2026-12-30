@@ -265,10 +265,14 @@ endmodule
     std::fs::write(dir.join("intent.upf"), no_domain).unwrap();
     let without_corruption = simulate();
     std::fs::remove_dir_all(&dir).unwrap();
-    for (run, expected) in [(with_corruption, "PWR q=x"), (without_corruption, "PWR q=1")] {
-        let stdout = String::from_utf8_lossy(&run.stdout);
-        assert!(run.status.success() && stdout.contains(expected), "{stdout}\n{}",
-            String::from_utf8_lossy(&run.stderr));
+    // Without elements there is nothing to corrupt, which is fatal (§4.4).
+    for (run, ok, expected) in [
+        (with_corruption, true, "PWR q=x"),
+        (without_corruption, false, "powered down but has no elements"),
+    ] {
+        let log = String::from_utf8_lossy(&run.stdout).into_owned()
+            + &String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success() == ok && log.contains(expected), "{log}");
     }
 }
 

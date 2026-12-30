@@ -5719,6 +5719,7 @@ impl Simulator {
             .keys()
             .map(|(_, mp)| mp.clone())
             .collect();
+        let upf_run = has_power_intent(&module);
         let mut sim = Self {
             prev_val,
             prev_xz,
@@ -5752,6 +5753,16 @@ impl Simulator {
             pending_repin_ids: Vec::new(),
             refresh_scratch_a: Vec::new(),
             refresh_scratch_b: Vec::new(),
+            force_readers: None,
+            force_epoch_log: Vec::new(),
+            force_rescan: false,
+            active_force_scans: 0,
+            two_state_on: two_state_allowed(upf_run),
+            upf_run,
+            powered_off_blocks: Vec::new(),
+            powered_off_seen: (0, 0),
+            force_value_gen: 0,
+            powered_off_skips: 0,
             comb_writer_index: None,
             prop_raw_ty_cache: std::cell::RefCell::new(HashMap::default()),
             typedef_target_cache: std::cell::RefCell::new(HashMap::default()),

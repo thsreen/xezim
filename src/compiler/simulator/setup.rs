@@ -142,7 +142,7 @@ impl Simulator {
         // MADV_COLLAPSE is in `libc` for glibc targets only, so a musl build
         // (also `target_os = "linux"`) keeps the stub below (#290).
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        fn advise<T>(s: &[T], name: &str, stats: bool) {
+        fn advise<T>(s: &[T], name: &str, stats: bool, filled: bool) {
             let bytes = std::mem::size_of_val(s);
             if bytes < HP {
                 if stats {
@@ -177,7 +177,13 @@ impl Simulator {
                     } else {
                         *libc::__errno_location()
                     };
-                    let r2 = libc::madvise(p, len, libc::MADV_COLLAPSE);
+                    // Collapsing would also give memory to every page of an
+                    // array that is not filled (see `packed_mem.rs`).
+                    let r2 = if filled {
+                        libc::madvise(p, len, libc::MADV_COLLAPSE)
+                    } else {
+                        0
+                    };
                     let e2 = if r2 == 0 {
                         0
                     } else {
@@ -211,21 +217,21 @@ impl Simulator {
             }
         }
         #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-        fn advise<T>(_s: &[T], _n: &str, _st: bool) {}
+        fn advise<T>(_s: &[T], _n: &str, _st: bool, _filled: bool) {}
 
-        advise(&self.signal_table, "signal_table", stats);
-        advise(&self.signal_widths, "signal_widths", stats);
-        advise(&self.signal_signed, "signal_signed", stats);
-        advise(&self.signal_real, "signal_real", stats);
-        advise(&self.signal_two_state, "signal_two_state", stats);
-        advise(&self.dirty_signals, "dirty_signals", stats);
-        advise(&self.comb_dep_offsets, "comb_dep_offsets", stats);
-        advise(&self.comb_dep_entries, "comb_dep_entries", stats);
-        advise(&self.comb_entries, "comb_entries", stats);
+        advise(&self.signal_table, "signal_table", stats, true);
+        advise(&self.signal_widths, "signal_widths", stats, true);
+        advise(&self.signal_signed, "signal_signed", stats, true);
+        advise(&self.signal_real, "signal_real", stats, true);
+        advise(&self.signal_two_state, "signal_two_state", stats, true);
+        advise(&self.dirty_signals, "dirty_signals", stats, true);
+        advise(&self.comb_dep_offsets, "comb_dep_offsets", stats, true);
+        advise(&self.comb_dep_entries, "comb_dep_entries", stats, true);
+        advise(&self.comb_entries, "comb_entries", stats, true);
         // The packed memories are accessed at random addresses just like the
         // per-signal arrays (a CPU's RAM model reads wherever the program
         // points it).
-        advise(self.packed.data(), "packed_arena", stats);
+        advise(self.packed.data(), "packed_arena", stats, false);
     }
 
     pub fn simulate(&mut self) {

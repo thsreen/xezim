@@ -14,7 +14,7 @@ impl Simulator {
         kind: &str,
     ) {
         if std::env::var("XEZIM_AOT_SKIP_TWO_STATE").as_deref() != Ok("1")
-            || std::env::var("XEZIM_TWO_STATE").as_deref() == Ok("0")
+            || !self.two_state_on
         {
             return;
         }
@@ -426,9 +426,7 @@ impl Simulator {
         compiled: &super::bytecode::CompiledBlock,
         edge: bool,
     ) -> bool {
-        use std::sync::OnceLock;
-        static ON: OnceLock<bool> = OnceLock::new();
-        if !*ON.get_or_init(|| !matches!(std::env::var("XEZIM_TWO_STATE").as_deref(), Ok("0"))) {
+        if !self.two_state_on {
             return false;
         }
         let slots = if edge {
@@ -842,6 +840,20 @@ impl Simulator {
     }
 
     pub(super) fn ts_writes_forced(&self, ts: &super::bytecode::TwoStateBlock) -> bool {
+        // The block's own targets are looked up in the forces, not the other
+        // way round, unless there are fewer forces: a design with thousands
+        // of forced signals otherwise walked all of them for every block it
+        // ran.
+        let spans: usize = ts.writes_span.iter().map(|&(_, n)| n as usize).sum();
+        if ts.writes.len().saturating_add(spans) <= self.forced_signals.len() {
+            return ts
+                .writes
+                .iter()
+                .any(|&w| self.forced_signals.contains_key(&(w as usize)))
+                || ts.writes_span.iter().any(|&(first, count)| {
+                    (first..first + count as usize).any(|w| self.forced_signals.contains_key(&w))
+                });
+        }
         self.forced_signals.keys().any(|&f| {
             u32::try_from(f)
                 .ok()

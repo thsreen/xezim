@@ -54,7 +54,7 @@ Simulated:
 
 | Command | Behaviour |
 |---|---|
-| `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net carries a supply state and voltage. Supply ports propagate state and voltage between connected nets across instance boundaries. With `-domain`, the net or port is declared in that domain's definition scope. |
+| `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net carries a supply state and voltage. Supply ports propagate state and voltage between connected nets across instance boundaries. With `-domain`, the net or port is declared in that domain's definition scope. `create_supply_net -resolve` sets how a net driven by several switches or ports takes its state: `parallel` and `parallel_one_hot` follow the sources that are on, `one_hot` allows one at a time. A net with several drivers and no `-resolve` is an error. |
 | `create_supply_set`, `associate_supply_set` | Named sets keep their `-function {power <net>}` / `-function {ground <net>}` members, and `-handle {PD.primary}` associates a set with a domain handle; any other handle is reported. A reference to an undeclared set, net, domain or handle is reported. |
 | `create_power_switch` | The output resolves each enabled input contribution. Explicit error states, conflicting voltages, and unknown referenced controls on powered inputs produce UNDETERMINED. `-on_partial_state` can contribute PARTIAL_ON. |
 | `create_power_domain -elements` | When the primary power or ground leaves FULL_ON, affected four-state variables, nets and outputs become `x`. Unretained queues, dynamic arrays and associative arrays become empty, including collections declared through typedefs. `-elements {.}` names the scope instance itself. A domain without a primary supply is always on. |
@@ -109,6 +109,29 @@ to supply-set states (e, f), and `-update` may not change a declared simstate (g
 Both published spellings parse the same way, `-state {NAME -supply_expr {...}}`
 and `-state NAME -supply_expr {...}`, and a supply value written as
 `{STATE, VOLTAGE}` (`{...}` in older UPF 2.x files) selects the written state.
+
+## Corruption is never dropped silently
+
+A powered-off domain reads x (IEEE 1801 §4.4). Whatever keeps xezim from
+doing that is an error, and the run does not start:
+
+* an element of a domain that is not in the design, or that holds no signal;
+* a module below an element that has no definition;
+* a generate condition, a loop bound or an array size that xezim cannot
+  evaluate before elaboration, so that it cannot tell which signals exist.
+
+The message names the domain and the place, under `UPF: signals would keep
+their values in a powered-off domain`. A domain with no elements at all stops
+the run with `$fatal` when it is powered down. Modules found with `-v` and
+`-y` belong to the design like any other, and a signal of an unnamed generate
+block is named `genblk<n>` as IEEE 1800 §27.6 numbers it. Variables of an
+interface inside a domain are not corrupted; a warning names them.
+
+The two-state executor, which holds no x, is off in every run with `--upf`,
+whatever `XEZIM_TWO_STATE` says. Clocked blocks whose every output is
+corrupted are not run while the domain is off, so a clock edge in the very
+time step that restores the power leaves those registers x until the next
+edge. `[PROF] powered_off_skips` (with `--verbose`) counts them.
 
 ## Option checking
 

@@ -1,5 +1,6 @@
 //! IEEE 1801 (UPF) power-intent simulation: `--upf`.
 mod example_flow;
+mod support;
 mod upf_flow;
 
 mod root_scope_206;
@@ -28,3 +29,8 @@ mod retention_uncontrolled;
 mod retention_save_while_off;
 mod power_up_reeval;
 mod power_switch_ack;
+mod no_silent_corruption_loss;
+mod power_off_speed;
+mod powered_off_values;
+mod supply_net_resolve;
+mod unnamed_generate_blocks;

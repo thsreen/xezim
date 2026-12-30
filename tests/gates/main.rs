@@ -17,6 +17,7 @@ mod dumpvars_generate_scope;
 mod dumpvars_repeated_calls;
 mod dumpvars_cross_top_scope;
 mod fn_return_member_inlines;
+mod fst_block_size;
 mod fst_roundtrip;
 mod fst_scope_design_unit;
 mod fst_time_table_breakeven;

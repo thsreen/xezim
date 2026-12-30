@@ -131,7 +131,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: the names of the static block variables.
 // §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
 // §19.9: saved coverage rows pending instance construction.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbd";
+// §6.8, IEEE 1801 §4.4: PackedMem cells are stored against the initial pattern.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbe";
 
 #[derive(Default)]
 struct Session {
@@ -1310,6 +1311,8 @@ impl Simulator {
         self.proc_assign_refresh_done_gen = self.force_epoch_gen;
         // §10.6.2: the writers index is built from the restored entry table.
         self.comb_writer_index = None;
+        self.force_readers = None;
+        self.force_rescan = true;
         // §16.5: the clock cells of the restored sites are indexed again.
         self.sva_scan = SvaScan::default();
         // §16.5.1: the restored samples are compared with every cell at the

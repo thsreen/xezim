@@ -3,7 +3,26 @@
 use super::*;
 
 impl Simulator {
+    /// Advance the write generation of signal `id`, which armed forces and
+    /// procedural assigns compare their operands against (§10.6.1, §10.6.2).
+    #[inline(always)]
+    pub(in crate::compiler::simulator) fn bump_force_epoch(&mut self, id: usize) {
+        self.active_force_signal_epochs[id] = self.active_force_signal_epochs[id].wrapping_add(1);
+        self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+        if !self.force_rescan {
+            // Past this many writes a look at every force is no dearer.
+            const LOGGED: usize = 4096;
+            if self.force_epoch_log.len() < LOGGED {
+                self.force_epoch_log.push(id);
+            } else {
+                self.force_epoch_log.clear();
+                self.force_rescan = true;
+            }
+        }
+    }
+
     pub(in crate::compiler::simulator) fn remove_active_force_expr(&mut self, key: &str) {
+        let before = self.active_force_exprs.len();
         self.active_force_exprs.retain(|entry| {
             if entry.key != key {
                 return true;
@@ -11,6 +30,9 @@ impl Simulator {
             self.unresolved_force_count -= usize::from(entry.has_unresolved_reads);
             false
         });
+        if self.active_force_exprs.len() != before {
+            self.force_readers = None;
+        }
     }
 
     pub(in crate::compiler::simulator) fn remove_active_proc_assign(&mut self, key: &str) {
@@ -29,6 +51,12 @@ impl Simulator {
                 .resize(self.signal_table.len(), 0);
         }
         self.unresolved_force_count += usize::from(entry.has_unresolved_reads);
+        if let Some(readers) = &mut self.force_readers {
+            let idx = self.active_force_exprs.len() as u32;
+            for &id in &entry.read_signal_ids {
+                readers.entry(id).or_default().push(idx);
+            }
+        }
         self.active_force_exprs.push(entry);
     }
 
@@ -251,6 +279,29 @@ impl Simulator {
             }
         }
     }
+    /// Whether an operand of armed force `idx` was written since the force
+    /// was last evaluated.
+    fn force_due(&self, idx: usize) -> bool {
+        let entry = &self.active_force_exprs[idx];
+        let now = |id: &usize| self.active_force_signal_epochs.get(*id).copied().unwrap_or(0);
+        entry
+            .read_signal_ids
+            .iter()
+            .zip(&entry.read_epochs)
+            .any(|(id, &seen)| now(id) != seen)
+    }
+
+    /// The armed forces that read each signal.
+    fn index_force_readers(&self) -> HashMap<usize, Vec<u32>> {
+        let mut readers: HashMap<usize, Vec<u32>> = HashMap::default();
+        for (idx, entry) in self.active_force_exprs.iter().enumerate() {
+            for &id in &entry.read_signal_ids {
+                readers.entry(id).or_default().push(idx as u32);
+            }
+        }
+        readers
+    }
+
     pub(in crate::compiler::simulator) fn refresh_active_forces(&mut self) {
         // Not while an override's right-hand side is evaluated
         // (`eval_override`).
@@ -267,14 +318,11 @@ impl Simulator {
             return;
         }
         let entry_count = self.active_force_exprs.len();
-        // Reuse the scratch buffers (no fresh allocation per call — any entry
+        // Reuse the scratch buffer (no fresh allocation per call — any entry
         // with an unresolved read defeats the epoch fast-exit above, so this
         // runs on every settle while such an entry is active). \"Take\" them
         // out so the loop can mutate `self` while holding the local vectors.
-        let mut conservative_done = std::mem::take(&mut self.refresh_scratch_a);
         let mut evaluated = std::mem::take(&mut self.refresh_scratch_b);
-        conservative_done.resize(entry_count, false);
-        conservative_done.fill(false);
         evaluated.resize(entry_count, false);
         evaluated.fill(false);
         // Malformed cyclic overrides can keep changing forever. The normal
@@ -282,31 +330,47 @@ impl Simulator {
         // work bounded and allow a later settle call to continue propagation.
         let budget = entry_count.saturating_mul(4).saturating_add(16);
         let mut work = 0usize;
+        // The entries due, lowest first: the first one due is always the next
+        // one evaluated. An evaluation makes others due only through the
+        // signals it writes, so those are looked up by reader instead of
+        // scanning every entry again, which took time in the square of the
+        // number of forces. The same goes for the signals written since the
+        // last pass (`force_epoch_log`), unless there were too many to list.
+        let mut due = std::collections::BTreeSet::new();
+        if self.unresolved_force_count > 0 {
+            self.force_rescan = true;
+        }
 
         while work < budget {
-            let mut next = None;
-            for (idx, entry) in self.active_force_exprs.iter().enumerate() {
-                let needs_eval = if entry.has_unresolved_reads {
-                    !conservative_done[idx]
-                } else {
-                    entry
-                        .read_signal_ids
-                        .iter()
-                        .zip(entry.read_epochs.iter())
-                        .any(|(&id, &seen)| {
-                            self.active_force_signal_epochs
-                                .get(id)
-                                .copied()
-                                .unwrap_or(0)
-                                != seen
-                        })
+            let written = std::mem::take(&mut self.force_epoch_log);
+            if std::mem::take(&mut self.force_rescan) {
+                self.active_force_scans += entry_count as u64;
+                due.extend((0..entry_count).filter(|&idx| {
+                    if self.active_force_exprs[idx].has_unresolved_reads {
+                        !evaluated[idx]
+                    } else {
+                        self.force_due(idx)
+                    }
+                }));
+            } else if !written.is_empty() {
+                let readers = match self.force_readers.take() {
+                    Some(readers) => readers,
+                    None => self.index_force_readers(),
                 };
-                if needs_eval {
-                    next = Some(idx);
-                    break;
+                for id in written {
+                    for &idx in readers.get(&id).into_iter().flatten() {
+                        self.active_force_scans += 1;
+                        // One with an unresolved read runs once in a pass.
+                        if !self.active_force_exprs[idx as usize].has_unresolved_reads
+                            && self.force_due(idx as usize)
+                        {
+                            due.insert(idx as usize);
+                        }
+                    }
                 }
+                self.force_readers = Some(readers);
             }
-            let Some(idx) = next else {
+            let Some(idx) = due.pop_first() else {
                 break;
             };
             work += 1;
@@ -323,9 +387,6 @@ impl Simulator {
                     entry.has_unresolved_reads,
                 )
             };
-            if is_conservative {
-                conservative_done[idx] = true;
-            }
             if self.active_force_exprs[idx].partial {
                 if let Some((_, Some(id))) = self.force_target(&lvalue) {
                     // The net's store in the force's scope, not that of a
@@ -359,9 +420,11 @@ impl Simulator {
                     self.packed.release_forced(id);
                     self.assign_value(&lvalue, &v);
                     self.force_cell(id, v);
+                    self.force_value_gen += 1;
                 }
                 Some((_, Some(id))) => {
                     if self.forced_signals.get(&id) != Some(&v) {
+                        self.force_value_gen += 1;
                         self.forced_signals.remove(&id);
                         self.ctl_note_external_write(id);
                         self.assign_value(&lvalue, &v);
@@ -398,6 +461,8 @@ impl Simulator {
                 .collect();
         }
 
+        // Stopped by the budget: the rest is due at the next call.
+        self.force_rescan |= !due.is_empty();
         self.force_refresh_done_gen = self.force_epoch_gen;
         self.active_force_skips += self
             .active_force_exprs
@@ -406,7 +471,6 @@ impl Simulator {
             .filter(|(idx, entry)| !entry.has_unresolved_reads && !evaluated[*idx])
             .count() as u64;
         // Return the scratch buffers for reuse on the next pass.
-        self.refresh_scratch_a = conservative_done;
         self.refresh_scratch_b = evaluated;
     }
 
@@ -694,6 +758,7 @@ impl Simulator {
                 for n in e.read_epochs.iter_mut() {
                     *n = n.wrapping_sub(1);
                 }
+                sim.force_rescan = true;
                 sim.force_epoch_gen = sim.force_epoch_gen.wrapping_add(1);
             }
             sim.prune_partial_pieces(id);

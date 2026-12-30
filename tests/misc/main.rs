@@ -483,3 +483,5 @@ mod return_variable_scope;
 mod scoped_timing_regressions;
 mod readmem_value_checks;
 mod fmonitor_multiple_and_closed_write;
+mod quiet_long_lists;
+mod unwritten_memory;

@@ -4115,9 +4115,14 @@ impl Simulator {
         parallel_blocks.clear();
         sequential_blocks.clear();
         let mut parallel_insn_count = 0usize;
+        // IEEE 1801 §4.4: logic of a powered-off domain can change nothing.
+        let powered_off = self.may_skip_powered_off();
         if parallel_disabled {
             let par_len = self.edge_block_parallel.len();
             for &bi in triggered {
+                if powered_off && self.edge_block_powered_off(bi) {
+                    continue;
+                }
                 if bi < par_len && self.edge_block_parallel[bi] {
                     parallel_blocks.push(bi);
                 } else {
@@ -4126,6 +4131,9 @@ impl Simulator {
             }
         } else {
             for &bi in triggered {
+                if powered_off && self.edge_block_powered_off(bi) {
+                    continue;
+                }
                 if bi < self.edge_block_parallel.len() && self.edge_block_parallel[bi] {
                     parallel_insn_count +=
                         self.edge_block_insn_len.get(bi).copied().unwrap_or(0) as usize;

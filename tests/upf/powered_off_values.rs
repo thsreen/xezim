@@ -1,0 +1,154 @@
+//! What a powered-off domain and its memories read (IEEE 1801-2024 §4.4), now
+//! that a run with UPF leaves out the blocks of an off domain, and powers a
+//! large memory down as a whole.
+use crate::support::{Case, ONE_DOMAIN};
+
+const MEMORY: &str = r#"
+module ram(input clk, input we, input [16:0] ad, input [31:0] d, output reg [31:0] q);
+  reg [31:0] m[0:(1<<17)-1]; int two[0:(1<<17)-1]; logic [99:0] w[0:9999][0:1];
+  always @(posedge clk) begin
+    if (we) begin m[ad] <= d; two[ad] <= d; w[ad][1] <= {68'd1, d}; end
+    q <= m[ad];
+  end
+endmodule
+module dut(input clk, input we, input [16:0] ad, input [31:0] d); wire [31:0] q;
+  ram u_d(.clk(clk), .we(we), .ad(ad), .d(d), .q(q));
+endmodule
+module tb; import UPF::*; reg clk = 0, we = 0; reg [16:0] ad = 3; reg [31:0] d = 32'h1234; reg s;
+  dut u(.clk(clk), .we(we), .ad(ad), .d(d)); always #5 clk = ~clk;
+  int unknown;
+  task show(input string t);
+    $display("R:%s m3=%h m9=%h end=%h two=%0d w=%h q=%h", t, u.u_d.m[3], u.u_d.m[9],
+      u.u_d.m[(1<<17)-1], u.u_d.two[3], u.u_d.w[3][1], u.q);
+  endtask
+  initial begin
+    s = supply_on("/tb/u/VDD", 1.0); s = supply_on("/tb/u/VSS", 0.0);
+    #1 show("start"); we = 1; #20 show("write");
+    s = supply_off("/tb/u/VDD"); #20 show("off");
+    u.u_d.m[9] = 7; #1 show("store");
+    force u.u_d.m[9] = 8; #1 show("force"); release u.u_d.m[9]; #1 show("release");
+    we = 0; s = supply_on("/tb/u/VDD", 1.0); #1 show("up"); #20 show("clock");
+    foreach (u.u_d.m[i]) if (i != 9 && u.u_d.m[i] === 32'hx) unknown++;
+    $display("R:unknown=%0d", unknown);
+    we = 1; #20 show("again"); $finish;
+  end
+endmodule
+"#;
+
+#[test]
+fn a_memory_reads_x_until_it_is_written_and_after_power_off() {
+    let run = Case::new("off_memory", MEMORY).upf(ONE_DOMAIN).run();
+    assert!(run.ok, "{}{}", run.out, run.err);
+    let x = "xxxxxxxx";
+    let wx = "x".repeat(25);
+    let line = |t: &str, m3: &str, m9: &str, two: u32, w: &str, q: &str| {
+        format!("{t} m3={m3} m9={m9} end={x} two={two} w={w} q={q}")
+    };
+    let w = "0000000000000000100001234";
+    assert_eq!(
+        run.results(),
+        [
+            line("start", x, x, 0, &wx, x),
+            line("write", "00001234", x, 0x1234, w, "00001234"),
+            line("off", x, x, 0, &wx, x),
+            line("store", x, x, 0, &wx, x),
+            line("force", x, "00000008", 0, &wx, x),
+            line("release", x, "00000008", 0, &wx, x),
+            line("up", x, "00000008", 0, &wx, x),
+            line("clock", x, "00000008", 0, &wx, x),
+            format!("unknown={}", (1 << 17) - 1),
+            line("again", "00001234", "00000008", 0x1234, w, "00001234"),
+        ]
+    );
+}
+
+const MIXED: &str = r#"
+module blk(input clk, input [3:0] d, output reg [3:0] out);
+  reg [3:0] a = 0; int n = 0; reg [3:0] few[0:3]; initial out = 0;
+  always @(posedge clk) begin a <= d; n <= n + 1; few[d[1:0]] <= d; end
+  always @(posedge clk) begin a <= d; $display("R:ran"); end
+  always @(posedge clk) out <= d;
+endmodule
+module dut(input clk, input [3:0] d, input iso, output [3:0] out);
+  blk u_d(.clk(clk), .d(d), .out(out));
+endmodule
+module tb; import UPF::*; reg clk = 0; reg [3:0] d = 5; reg iso = 0; reg s; wire [3:0] out;
+  dut u(.clk(clk), .d(d), .iso(iso), .out(out));
+  task show(input string t);
+    #1 $display("R:%s a=%b n=%0d s=%b out=%b", t, u.u_d.a, u.u_d.n, u.u_d.few[1], out);
+  endtask
+  task tick; #1 clk = 1; #1 clk = 0; endtask
+  initial begin
+    s = supply_on("/tb/u/VDD", 1.0); s = supply_on("/tb/u/VSS", 0.0); #1;
+    tick; show("on"); iso = 1; s = supply_off("/tb/u/VDD"); #1 tick; show("off");
+    s = supply_on("/tb/u/VDD", 1.0); show("up"); tick; show("edge"); $finish;
+  end
+endmodule
+"#;
+
+/// A block that prints still runs in an off domain; one that only writes
+/// corrupted registers does not; the isolated output keeps its clamp.
+#[test]
+fn only_blocks_without_other_effects_are_left_out() {
+    let intent = format!(
+        "{ONE_DOMAIN}create_supply_net VAO
+create_supply_port VAO
+connect_supply_net VAO -ports VAO
+set_isolation ISO -domain PD -isolation_power_net VAO -isolation_ground_net VSS -clamp_value 1 -applies_to outputs -isolation_signal iso -isolation_sense high -location parent
+"
+    );
+    let source = MIXED.replace(
+        "#1;\n    tick",
+        "s = supply_on(\"/tb/u/VAO\", 1.0); #1;\n    tick",
+    );
+    let run = Case::new("off_mixed", &source)
+        .upf(&intent)
+        .args(&["--verbose"])
+        .run();
+    assert!(run.ok, "{}{}", run.out, run.err);
+    assert_eq!(
+        run.results(),
+        [
+            "ran",
+            "on a=0101 n=1 s=0101 out=0101",
+            "ran",
+            "off a=xxxx n=0 s=xxxx out=1111",
+            "up a=xxxx n=0 s=xxxx out=1111",
+            "ran",
+            "edge a=0101 n=1 s=0101 out=1111",
+        ]
+    );
+    assert!(run.count("powered_off_skips") > 0);
+}
+
+/// The two-state executor holds no x, so it stays off with UPF, whatever the
+/// environment says.
+#[test]
+fn the_two_state_executor_is_off_with_upf() {
+    let source = r#"
+module blk(input clk, input [7:0] d); reg [7:0] a = 0; always @(posedge clk) a <= d + a; endmodule
+module dut(input clk, input [7:0] d); blk u_d(.clk(clk), .d(d)); wire [7:0] w = d ^ 8'h55; endmodule
+module tb; reg clk = 0; reg [7:0] d = 1; dut u(.clk(clk), .d(d)); always #5 clk = ~clk;
+  always @(negedge clk) d <= d + 3;
+  initial begin repeat (200) @(posedge clk); #1 $display("R:%h %h", ^u.u_d.a === 1'bx, u.w); $finish; end
+endmodule
+"#;
+    let run = |upf: bool, set: &str| {
+        let case = Case::new(&format!("two_state_{upf}_{set}"), source)
+            .args(&["--verbose"])
+            .env("XEZIM_TWO_STATE", set);
+        let run = if upf { case.upf(ONE_DOMAIN) } else { case }.run();
+        assert!(run.ok, "{}{}", run.out, run.err);
+        run
+    };
+    assert!(run(false, "1").count("two_state_evals") > 0);
+    let off = run(true, "1");
+    assert_eq!(off.count("two_state_evals"), 0);
+    assert!(
+        off.err.contains("XEZIM_TWO_STATE is ignored"),
+        "{}",
+        off.err
+    );
+    let quiet = run(true, "0");
+    assert!(!quiet.err.contains("XEZIM_TWO_STATE"), "{}", quiet.err);
+}

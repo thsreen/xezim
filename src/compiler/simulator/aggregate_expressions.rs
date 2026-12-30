@@ -6298,6 +6298,7 @@ impl Simulator {
             }
             // §3.14.3: a `1step` delay value, one global tick (#615).
             n if n == super::elaborate::ONE_STEP_DELAY => Value::from_f64(1.0),
+            UPF_ARRAY_FUNCTION => Value::from_u64(u64::from(self.upf_array(args)), 1),
             "$isunknown" => {
                 let v = args
                     .first()

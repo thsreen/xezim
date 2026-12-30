@@ -4253,11 +4253,7 @@ impl Simulator {
     ) -> CombPlan {
         // Reuse try_two_state's lazy lowering slot (also keeps XEZIM_TWO_STATE
         // and the XEZIM_TS_DBG bail reporting behavior identical).
-        use std::sync::OnceLock;
-        static ON: OnceLock<bool> = OnceLock::new();
-        let ts_on =
-            *ON.get_or_init(|| !matches!(std::env::var("XEZIM_TWO_STATE").as_deref(), Ok("0")));
-        if ts_on {
+        if self.two_state_on {
             if eidx >= self.ts_comb.len() {
                 self.ts_comb.resize(eidx + 1, TsSlot::Untried);
             }
