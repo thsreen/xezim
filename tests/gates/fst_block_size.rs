@@ -95,7 +95,7 @@ fn dump(name: &str, naps: usize, flush: Option<&str>) -> Vec<Block> {
             if name.starts_with('n') {
                 n = Some(handle);
             } else if name.starts_with('q') {
-                regs.insert(handle);
+                regs.insert(handle.get_index());
             }
         }
     })
@@ -107,8 +107,8 @@ fn dump(name: &str, naps: usize, flush: Option<&str>) -> Vec<Block> {
             let value = u64::from_str_radix(std::str::from_utf8(bits).unwrap(), 2).ok();
             if h == n {
                 counts.extend(value);
-            } else if regs.contains(&h) {
-                values.insert(h, value);
+            } else if regs.contains(&h.get_index()) {
+                values.insert(h.get_index(), value);
             }
         }
         Ok::<(), ()>(())
