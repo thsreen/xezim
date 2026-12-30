@@ -189,7 +189,7 @@ fn every_kind_of_declaration_is_covered() {
            function static int f2(int k); int sz; sz = k; return sz; endfunction
            task t1; int tl; tl = 3; endtask
            initial begin : ini int loc; q = 0; us.a = 1; str = \"on\"; loc = 1; mem[1][2] = 7; end
-           always_ff @(posedge clk) begin : seq
+           always @(posedge clk) begin : seq
              automatic int au = 3; static int st = 0; st = f1(1) + f2(2) + au; q <= q + 1; end
            assign implicit = q[0] | 1'b1;
            leaf u_l(.a(implicit2), .b(1'b1)); leaf u_a[1:0](.a(), .b(2'b11));
@@ -209,21 +209,23 @@ fn every_kind_of_declaration_is_covered() {
     );
 }
 
-/// `bind` puts the instance in the domain of the module it is bound to.
+/// `bind` puts the instance in the domain of the instance it is bound to,
+/// wherever it is written and however it names its target.
 #[test]
-fn bound_checkers_do_not_stop_the_run() {
-    let run = Case::new(
+fn bound_instances_are_corrupted() {
+    everything_is_x(
         "corrupt_bind",
-        &format!(
-            "{TB}{BLOCK}module chk(input clk, input [3:0] d); reg [3:0] last = 0;
+        "more m();",
+        "module block(input clk, output reg [3:0] q);
+           initial q = 0; always @(posedge clk) q <= q + 1;
+         endmodule
+         module chk(input clk, input [3:0] d); reg [3:0] last = 0;
            always @(posedge clk) last <= d; endmodule
-         bind block chk u_chk(.clk(clk), .d(q));\n"
-        ),
-    )
-    .upf(ONE_DOMAIN)
-    .run();
-    assert!(run.ok, "{}{}", run.out, run.err);
-    assert_eq!(run.results(), ["on known=1", "off q=xxxx"]);
+         bind block chk u_module(.clk(clk), .d(q));
+         module more; bind tb.u.u_d chk u_path(.clk(clk), .d(q));
+           bind block chk u_inside(.clk(clk), .d(q)); endmodule",
+        &["u_module.last", "u_path.last", "u_inside.last"],
+    );
 }
 
 /// A domain that drives a bidirectional port drives x onto it when it is off

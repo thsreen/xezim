@@ -117,7 +117,7 @@ fn dump(name: &str, naps: usize, flush: Option<&str>) -> Vec<Block> {
     counts.dedup();
     assert_eq!(
         counts,
-        (0..naps as u64 * 10).collect::<Vec<_>>(),
+        (0..=naps as u64 * 10).collect::<Vec<_>>(),
         "changes of n are missing"
     );
     let q = (REGS as u32 - 1).wrapping_mul(0x9E37_79B1);

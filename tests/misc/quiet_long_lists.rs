@@ -20,17 +20,10 @@ fn run(count: usize, verbose: bool) -> String {
         suppress.push(format!("top.u{i}"));
     }
     std::fs::write(dir.join("t.sv"), source).unwrap();
-    let list = suppress.join(",");
-    let mut args = vec![
-        "--no-cache",
-        "-s",
-        "top",
-        "--fst",
-        "t.fst",
-        "--wave-suppress",
-        &list,
-        "t.sv",
-    ];
+    let mut args = vec!["--no-cache", "-s", "top", "--fst", "t.fst", "t.sv"];
+    for scope in &suppress {
+        args.extend(["--wave-suppress", scope]);
+    }
     if verbose {
         args.push("--verbose");
     }
