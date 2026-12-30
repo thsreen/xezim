@@ -89,26 +89,26 @@ fn dump(name: &str, naps: usize, flush: Option<&str>) -> Vec<Block> {
     let file = std::fs::File::open(dir.join("t.fst")).unwrap();
     let mut r = FstReader::open_and_read_time_table(BufReader::new(file)).unwrap();
     let mut n = None;
-    let mut last_reg = None;
+    let mut regs = std::collections::HashSet::new();
     r.read_hierarchy(|e| {
         if let fst_reader::FstHierarchyEntry::Var { name, handle, .. } = e {
             if name.starts_with('n') {
                 n = Some(handle);
             } else if name.starts_with('q') {
-                last_reg = Some(handle);
+                regs.insert(handle);
             }
         }
     })
     .unwrap();
-    let (n, last_reg) = (n.expect("n"), last_reg.expect("q"));
-    let (mut counts, mut reg) = (Vec::new(), None);
+    let n = n.expect("n");
+    let (mut counts, mut values) = (Vec::new(), std::collections::HashMap::new());
     r.read_signals(&FstFilter::all(), |_, h, v| {
         if let FstSignalValue::String(bits) = v {
             let value = u64::from_str_radix(std::str::from_utf8(bits).unwrap(), 2).ok();
             if h == n {
                 counts.extend(value);
-            } else if h == last_reg {
-                reg = value;
+            } else if regs.contains(&h) {
+                values.insert(h, value);
             }
         }
         Ok::<(), ()>(())
@@ -120,8 +120,13 @@ fn dump(name: &str, naps: usize, flush: Option<&str>) -> Vec<Block> {
         (0..=naps as u64 * 10).collect::<Vec<_>>(),
         "changes of n are missing"
     );
-    let q = (REGS as u32 - 1).wrapping_mul(0x9E37_79B1);
-    assert_eq!(reg, Some(u64::from(q)));
+    let mut values: Vec<_> = values.into_values().collect();
+    let mut expected: Vec<_> = (0..REGS as u32)
+        .map(|i| Some(u64::from(i.wrapping_mul(0x9E37_79B1))))
+        .collect();
+    values.sort_unstable();
+    expected.sort_unstable();
+    assert!(values == expected, "register values are wrong");
     let found = blocks(&dir.join("t.fst"));
     std::fs::remove_dir_all(&dir).ok();
     found
