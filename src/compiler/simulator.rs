@@ -1261,10 +1261,15 @@ pub struct Simulator {
     #[serde(skip)]
     active_force_scans: u64,
     /// Whether blocks may run on the two-state executor: not with
-    /// `XEZIM_TWO_STATE=0`, and never in a run with UPF, whose powered-off
-    /// logic holds x that the executor would have to give up on every time.
+    /// `XEZIM_TWO_STATE=0`. A powered-off domain turns it off as well, for
+    /// as long as it is off (`corruption_active`).
     #[serde(skip)]
     two_state_on: bool,
+    /// `corruption_active` as of the overrides counted in `corruption_seen`.
+    #[serde(skip)]
+    corruption: bool,
+    #[serde(skip)]
+    corruption_seen: (u64, u64),
     /// The run has power intent, so whole blocks can be powered down.
     #[serde(skip)]
     upf_run: bool,

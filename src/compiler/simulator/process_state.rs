@@ -1818,6 +1818,25 @@ pub(super) struct ProcFsmTs {
     pub(super) scope_free: Option<bool>,
 }
 
+impl ProcFsmTs {
+    /// Give the VM the registers the process keeps across the wait it
+    /// resumes from at `vm_pc`, from `values` in the two-state layout.
+    pub(super) fn hand_over(
+        &self,
+        values: &[u64],
+        vm_pc: usize,
+        vm_regs: &mut class_state::VmRegStack,
+    ) {
+        let kept = self.block.wait_regs.iter().find(|(pc, _)| *pc as usize == vm_pc);
+        for &(r, w, sg) in kept.iter().flat_map(|(_, regs)| regs.iter()) {
+            let m = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+            let mut v = Value::from_u64(values[r as usize] & m, w);
+            v.is_signed = sg;
+            vm_regs[r as usize] = v;
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ProcFsm {
     pub(super) compiled: super::bytecode::CompiledBlock,

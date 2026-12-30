@@ -220,6 +220,16 @@ impl Simulator {
         &mut self,
         f: &mut ProcFsm,
     ) -> bool {
+        if f.ts.is_some() && self.corruption_active() {
+            // The VM takes over; what the process keeps across its waits is
+            // still in the two-state registers if they ran the last segment.
+            if let Some(ts) = f.ts.as_mut()
+                && std::mem::take(&mut ts.valid)
+            {
+                ts.hand_over(&ts.regs, f.pc as usize, &mut self.vm_regs);
+            }
+            return false;
+        }
         let Some(ts) = f.ts.as_mut() else {
             return false;
         };
@@ -286,19 +296,7 @@ impl Simulator {
         self.ts_xread_bail = false;
         self.ts_exec_aborted = false;
         self.fsm_suspend = None;
-        if let Some((_, regs)) = ts
-            .block
-            .wait_regs
-            .iter()
-            .find(|(pc, _)| *pc as usize == vm_pc)
-        {
-            for &(r, w, sg) in regs.iter() {
-                let m = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                let mut v = Value::from_u64(ts.snap[r as usize] & m, w);
-                v.is_signed = sg;
-                self.vm_regs[r as usize] = v;
-            }
-        }
+        ts.hand_over(&ts.snap, vm_pc, &mut self.vm_regs);
         ts.valid = false;
         ts.fails += 1;
         if ts.fails >= 4 {

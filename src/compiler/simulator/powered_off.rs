@@ -13,23 +13,6 @@ pub(super) enum PoweredOff {
     Yes,
 }
 
-/// Whether the two-state executor may run blocks. `XEZIM_TWO_STATE=0` turns
-/// it off, and power intent does whatever the variable says: a powered-off
-/// domain is all x (IEEE 1801-2024 §4.4), which that executor holds no value
-/// for.
-pub(super) fn two_state_allowed(upf_run: bool) -> bool {
-    let asked = std::env::var("XEZIM_TWO_STATE").ok();
-    if upf_run {
-        if asked.as_deref().is_some_and(|v| v != "0") {
-            eprintln!(
-                "Warning: XEZIM_TWO_STATE is ignored: the two-state executor is off in a run with UPF"
-            );
-        }
-        return false;
-    }
-    asked.as_deref() != Some("0")
-}
-
 /// Whether `module` was elaborated with power intent: the UPF files are
 /// configured in this process, or an earlier one put the glue in the design.
 pub(super) fn has_power_intent(module: &ElaboratedModule) -> bool {
@@ -41,6 +24,27 @@ pub(super) fn has_power_intent(module: &ElaboratedModule) -> bool {
 }
 
 impl Simulator {
+    /// Whether a powered-off domain holds something at x (IEEE 1801-2024
+    /// §4.4), which keeps the two-state executor off for the whole design:
+    /// it holds no x, so it would start each block only to hand it to the
+    /// four-state VM. While every domain is powered it runs as it does in a
+    /// design without UPF. The answer is kept until an override changes.
+    #[inline]
+    pub(super) fn corruption_active(&mut self) -> bool {
+        if !self.upf_run {
+            return false;
+        }
+        let now = (self.override_stmts, self.force_value_gen);
+        if now != self.corruption_seen {
+            self.corruption_seen = now;
+            self.corruption = self.packed.any_forced()
+                || self.forced_signals.iter().any(|(id, v)| {
+                    v.uniform_bit() == Some(LogicBit::X) && !self.partial_forces.contains_key(id)
+                });
+        }
+        self.corruption
+    }
+
     /// Whether some edge block may be powered off. A run that counts
     /// executed statements, traces blocks or reports x reads wants every
     /// block run.

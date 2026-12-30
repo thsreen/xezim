@@ -775,6 +775,9 @@ impl Simulator {
             self.prof_ts_bail_warnx += 1;
             return false;
         }
+        if self.corruption_active() {
+            return false;
+        }
         // §9.3.1: a force only disqualifies a block that WRITES a forced
         // signal (the 4-state `write_sig!` drops such writes; the two-state
         // stores bypass that filter). Bailing on ANY active force made a
@@ -2154,6 +2157,10 @@ impl Simulator {
             self.prof_ts_bail_warnx += 1;
             return false;
         }
+        if self.corruption_active() {
+            self.ts_ctl_set_masked(eidx, dep_edges, false);
+            return false;
+        }
         if !self.forced_signals.is_empty() {
             self.ts_ctl_set_masked(eidx, dep_edges, false);
             if let Some(TsSlot::Yes(ts)) = self.ts_comb.get(eidx) {
@@ -2230,6 +2237,9 @@ impl Simulator {
         self.ts_last_xbail = false;
         if self.warn_x {
             self.prof_ts_bail_warnx += 1;
+            return self.exec_bytecode_interp(block_idx);
+        }
+        if self.corruption_active() {
             return self.exec_bytecode_interp(block_idx);
         }
         if !self.forced_signals.is_empty() {

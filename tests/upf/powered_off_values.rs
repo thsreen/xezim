@@ -1,7 +1,7 @@
 //! What a powered-off domain and its memories read (IEEE 1801-2024 §4.4), now
 //! that a run with UPF leaves out the blocks of an off domain, and powers a
 //! large memory down as a whole.
-use crate::support::{Case, ONE_DOMAIN};
+use crate::support::{Case, ONE_DOMAIN, Run};
 
 const MEMORY: &str = r#"
 module ram(input clk, input we, input [16:0] ad, input [31:0] d, output reg [31:0] q);
@@ -121,34 +121,82 @@ set_isolation ISO -domain PD -isolation_power_net VAO -isolation_ground_net VSS 
     assert!(run.count("powered_off_skips") > 0);
 }
 
-/// The two-state executor holds no x, so it stays off with UPF, whatever the
-/// environment says.
-#[test]
-fn the_two_state_executor_is_off_with_upf() {
+/// Runs a design whose domain is on, off, and on again,
+/// with a process that keeps a variable across its waits, and shows what the
+/// always-on logic made of it.
+fn on_off_on(name: &str, end: &str, two_state: &str) -> Run {
     let source = r#"
 module blk(input clk, input [7:0] d); reg [7:0] a = 0; always @(posedge clk) a <= d + a; endmodule
 module dut(input clk, input [7:0] d); blk u_d(.clk(clk), .d(d)); wire [7:0] w = d ^ 8'h55; endmodule
-module tb; reg clk = 0; reg [7:0] d = 1; dut u(.clk(clk), .d(d)); always #5 clk = ~clk;
+module tb; import UPF::*; reg s; reg clk = 0; reg [7:0] d = 1; reg [15:0] sum = 0; reg [15:0] walk = 0;
+  dut u(.clk(clk), .d(d)); always #5 clk = ~clk;
   always @(negedge clk) d <= d + 3;
-  initial begin repeat (200) @(posedge clk); #1 $display("R:%h %h", ^u.u_d.a === 1'bx, u.w); $finish; end
+  always @(posedge clk) sum <= sum + u.w;
+  initial begin : process
+    automatic int unsigned k = 7;
+    forever begin #3 k = k * 5 + 1; #4 walk = walk ^ k[15:0]; end
+  end
+  initial begin
+    s = supply_on("/tb/u/VDD", 1.0); s = supply_on("/tb/u/VSS", 0.0);
+    #1000 $display("R:on %b %h %h", ^u.u_d.a === 1'bx, sum, walk);
+    END1
+    s = supply_off("/tb/u/VDD"); #1000 $display("R:off %b %h %h", ^u.u_d.a === 1'bx, sum, walk);
+    END2
+    s = supply_on("/tb/u/VDD", 1.0); #1000 $display("R:up %b %h %h", ^u.u_d.a === 1'bx, sum, walk);
+    $finish;
+  end
 endmodule
 "#;
-    let run = |upf: bool, set: &str| {
-        let case = Case::new(&format!("two_state_{upf}_{set}"), source)
-            .args(&["--verbose"])
-            .env("XEZIM_TWO_STATE", set);
-        let run = if upf { case.upf(ONE_DOMAIN) } else { case }.run();
-        assert!(run.ok, "{}{}", run.out, run.err);
-        run
-    };
-    assert!(run(false, "1").count("two_state_evals") > 0);
-    let off = run(true, "1");
-    assert_eq!(off.count("two_state_evals"), 0);
+    let source = source
+        .replace("END1", if end == "on" { "$finish;" } else { "" })
+        .replace("END2", if end == "off" { "$finish;" } else { "" });
+    let run = Case::new(name, &source)
+        .upf(ONE_DOMAIN)
+        .args(&["--verbose"])
+        .env("XEZIM_TWO_STATE", two_state)
+        .run();
+    assert!(run.ok, "{}{}", run.out, run.err);
+    run
+}
+
+/// The two-state executor holds no x: it stays off while a domain is off, for
+/// the whole design. With every domain on it runs as without UPF, which made
+/// powered runs about twice as slow when it did not.
+#[test]
+fn the_two_state_executor_is_off_only_while_a_domain_is_off() {
+    let evals = |end: &str| on_off_on(&format!("ts_{end}"), end, "1").count("two_state_evals");
+    let (on, off, up) = (evals("on"), evals("off"), evals("up"));
+    assert!(on > 200, "{on} in the powered part");
+    // A few runs finish the time step in which the supply goes off.
+    assert!(off <= on + 10, "{off} after power-down, {on} before");
+    assert!(up > off + 200, "{up} after power-up, {off} before");
+    let never = on_off_on("ts_never", "up", "0");
+    assert_eq!(never.count("two_state_evals"), 0);
+}
+
+/// The executors take turns as the domain goes off and on, also in the
+/// middle of a process, and the values are those of the four-state one.
+#[test]
+fn changing_executors_does_not_change_a_value() {
+    let both = on_off_on("ts_values_on", "up", "1");
+    let four_state = on_off_on("ts_values_off", "up", "0");
+    assert_eq!(both.results(), four_state.results());
+    let flags: Vec<_> = both
+        .results()
+        .iter()
+        .map(|l| l.split(' ').nth(1).unwrap().to_owned())
+        .collect();
+    assert_eq!(flags[..2], ["0", "1"], "{}", both.out);
+    // The process does not depend on the supplies.
+    let mut walk = 0u32;
+    let mut k = 7u32;
+    for _ in 0..1000 / 7 {
+        k = k.wrapping_mul(5).wrapping_add(1);
+        walk ^= k & 0xffff;
+    }
     assert!(
-        off.err.contains("XEZIM_TWO_STATE is ignored"),
-        "{}",
-        off.err
+        both.results()[0].ends_with(&format!(" {walk:04x}")),
+        "{walk:04x}: {}",
+        both.out
     );
-    let quiet = run(true, "0");
-    assert!(!quiet.err.contains("XEZIM_TWO_STATE"), "{}", quiet.err);
 }

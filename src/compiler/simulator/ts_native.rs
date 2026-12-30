@@ -164,7 +164,7 @@ impl Simulator {
     /// when the caller must run the block as it would without native code
     /// (state is then as before the call, as after an executor bail).
     pub(super) fn ts_native_edge_run(&mut self, idx: usize, f: TsJitFn, off: u32) -> bool {
-        if !self.ts_native_guard(self.ts_edge.get(idx)) {
+        if self.corruption_active() || !self.ts_native_guard(self.ts_edge.get(idx)) {
             return false;
         }
         self.ts_exec_aborted = false;
@@ -213,7 +213,7 @@ impl Simulator {
         // The executor's run after a refusal or bail starts from no write
         // records but the native stores'.
         self.ts_rec_n = 0;
-        if !self.ts_native_guard(self.ts_comb.get(eidx)) {
+        if self.corruption_active() || !self.ts_native_guard(self.ts_comb.get(eidx)) {
             return false;
         }
         self.ts_exec_aborted = false;

@@ -1103,7 +1103,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_TWO_STATE",
-        "Two-state u64 fast path: 0 disables (default on; always off in a run with UPF)",
+        "Two-state u64 fast path: 0 disables (default on; off while a UPF power domain is off)",
     ),
     (
         "XEZIM_UNRESOLVED_DUMP",
