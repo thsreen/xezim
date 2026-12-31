@@ -3243,6 +3243,7 @@ pub fn lower_two_state(
             rc[r] = None;
             rneg[r] = None;
             xc[r] = None;
+            xc_sg[r] = false;
             if um_join[r] {
                 um_join[r] = false;
                 um_join_count -= 1;
@@ -4378,7 +4379,10 @@ pub fn lower_two_state(
             }
             // No-op here: every lowered register is unsigned by construction
             // (signed sources bail below).
-            Insn::ClearSigned(r) => sg[*r as usize] = false,
+            Insn::ClearSigned(r) => {
+                sg[*r as usize] = false;
+                xc_sg[*r as usize] = false;
+            }
             Insn::LoadSignal(d, sig) => {
                 let sig = *sig as usize;
                 // A signed source (an `integer` loop counter, typically) is
@@ -6075,9 +6079,13 @@ pub fn lower_two_state(
                 if w > 64 {
                     gate!("wide signed");
                 }
-                // A folded x constant is never materialized; its flag
-                // means nothing to the folded value.
-                if xc[*r as usize].is_none() {
+                // A folded x constant is never materialized, but a signed one
+                // still extends its top bit, x included, when a store widens
+                // it (§10.7, §11.8.3). The stores zero-extend the fold, so
+                // mark it: the guard above leaves its readers to the VM.
+                if xc[*r as usize].is_some() {
+                    xc_sg[*r as usize] = true;
+                } else {
                     sg[*r as usize] = true;
                 }
             }
