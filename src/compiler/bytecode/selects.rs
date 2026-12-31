@@ -248,15 +248,17 @@ impl<'a> BytecodeCompiler<'a> {
             let elem_w: i64 = counts[k + 1..].iter().product();
             let iw = self.lrm_self_width(e);
             let signed = self.expr_signedness(e);
-            if iw == 0 || iw > 64 || (iw == 64 && signed != Some(true) && lo_b < 0) {
+            if iw == 0 {
                 return None;
             }
             // The values the index can take: those of a constant-count loop
-            // (`for (int j = 0; j < 4; j++)`), else those of its type.
+            // (`for (int j = 0; j < 4; j++)`), else those of its type, where
+            // more than 64 bits are as good as 65.
+            let tw = iw.min(65);
             let (vmin, vmax) = match self.packed_index_bounds(e) {
                 Some((a, b)) => (i128::from(a), i128::from(b)),
-                None if signed == Some(false) => (0, (1i128 << iw) - 1),
-                None => (-(1i128 << (iw - 1)), (1i128 << (iw - 1)) - 1),
+                None if signed == Some(false) => (0, (1i128 << tw) - 1),
+                None => (-(1i128 << (tw - 1)), (1i128 << (tw - 1)) - 1),
             };
             let fits = i128::from(lo_b) <= vmin && vmax <= i128::from(hi_b);
             // §7.4.1: descending labels the LEFT bound most-significant, so the
@@ -1122,6 +1124,10 @@ impl<'a> BytecodeCompiler<'a> {
             let iw = self.lrm_self_width(index);
             iw != 0 && iw < 64 && iw != 32
         };
+        if lo != 0 && self.bit_index_wraps(index, lo) {
+            let wide = self.exact_index(index, idx_reg, 2);
+            return self.emit_rebased_wide_index(hier, wide);
+        }
         if w == 0
             || !(negative_labels || self.narrow_signed_reaches(index, lo, lo + i64::from(w) - 1))
         {
@@ -1147,16 +1153,117 @@ impl<'a> BytecodeCompiler<'a> {
         base: &Expression,
         idx_reg: RegId,
     ) -> RegId {
-        let w = self.lrm_self_width(base);
-        if self.expr_signedness(base) != Some(true)
-            || w == 0
-            || w >= 64
-        {
+        if self.lrm_self_width(base) == 0 {
             return self.emit_rebased_index(hier, idx_reg);
         }
-        let wide = self.alloc_reg();
-        self.emit(Insn::MoveResize(wide, idx_reg, 64));
+        if self.declared_low_bound(hier) == 0 {
+            return self.zero_based_part_base(base, idx_reg);
+        }
+        let wide = self.exact_index(base, idx_reg, 2);
         self.emit_rebased_wide_index(hier, wide)
+    }
+
+    /// `rebased_part_base` of a vector whose low label is 0. An unsigned base
+    /// below 31 bits keeps its register: neither bound can pass 2**31.
+    pub(super) fn zero_based_part_base(&mut self, base: &Expression, idx_reg: RegId) -> RegId {
+        let w = self.lrm_self_width(base);
+        if w == 0 || (w < 31 && self.expr_signedness(base) == Some(false)) {
+            return idx_reg;
+        }
+        self.exact_index(base, idx_reg, 2)
+    }
+
+    /// §11.5.1: the run-time index `e`, compiled into `idx_reg`, as a signed
+    /// register at least `room` bits wider than the index, and at least 64
+    /// bits, so that the label arithmetic it feeds is exact. At the index's
+    /// own width that arithmetic wraps, or takes a large unsigned index for a
+    /// negative one: `q[i +: 3] = 5` with `i` at 32'hffff_ffff stored to the
+    /// whole of `q`, where nothing may be written.
+    pub(super) fn exact_index(&mut self, e: &Expression, idx_reg: RegId, room: u32) -> RegId {
+        let w = self.lrm_self_width(e).saturating_add(room).max(64);
+        let wide = self.alloc_reg();
+        self.emit(Insn::MoveResize(wide, idx_reg, w));
+        self.emit(Insn::SetSigned(wide));
+        wide
+    }
+
+    /// Whether a part-select read based at the run-time index `e` needs
+    /// `exact_index`: 32-bit arithmetic is exact for a narrower index and for
+    /// a signed one of 32 bits, whose bounds are read back as signed.
+    pub(super) fn part_index_wraps(&mut self, e: &Expression) -> bool {
+        let w = self.lrm_self_width(e);
+        w > 32 || (w >= 31 && self.expr_signedness(e) != Some(true))
+    }
+
+    /// The same for the index of a bit select of a vector whose low label is
+    /// `lo`: a 32-bit unsigned index reaches only a negative label by
+    /// wrapping (`v[32'hffff_fffd]` of `logic [6:-9] v` read `v[-3]`).
+    pub(super) fn bit_index_wraps(&mut self, e: &Expression, lo: i64) -> bool {
+        let w = self.lrm_self_width(e);
+        w > 32 || (lo < 0 && w >= 31 && self.expr_signedness(e) != Some(true))
+    }
+
+    /// `emit_packed_slot_index` for an index from `exact_index`.
+    pub(super) fn emit_exact_slot(&mut self, dim: (i64, i64), idx: RegId) -> RegId {
+        let (l, r) = dim;
+        if l >= r && r == 0 {
+            return idx;
+        }
+        // Descending: `i - R`; ascending: `R - i` (label `R` is bit 0).
+        let k = self.signed_label(r);
+        let out = self.alloc_reg();
+        self.emit(if l >= r {
+            Insn::Sub(out, idx, k)
+        } else {
+            Insn::Sub(out, k, idx)
+        });
+        out
+    }
+
+    /// `emit_slot_bit` for a slot from `emit_exact_slot`: the offset of a
+    /// slot below 0 stays negative.
+    pub(super) fn emit_exact_slot_bit(&mut self, slot: RegId, ew: u32, bit: u32) -> RegId {
+        let out = self.emit_slot_bit(slot, ew, bit);
+        self.emit(Insn::SetSigned(out));
+        out
+    }
+
+    fn signed_label(&mut self, label: i64) -> RegId {
+        let mut v = Value::from_u64(label as u64, 64);
+        v.is_signed = true;
+        let reg = self.alloc_reg();
+        self.emit(Insn::LoadConst(reg, Box::new(v)));
+        reg
+    }
+
+    /// The `(hi, lo)` registers of the store `v[idx +: width]` or
+    /// `v[idx -: width]`, for a base from `rebased_part_base` or
+    /// `zero_based_part_base`. A low bound below 0 stays negative, so only
+    /// the bits inside the vector are stored; a high bound below 0 reads as
+    /// no index, and nothing is.
+    pub(super) fn emit_part_bounds(
+        &mut self,
+        kind: &RangeKind,
+        idx: RegId,
+        width: u32,
+    ) -> (RegId, RegId) {
+        if width == 1 {
+            return (idx, idx);
+        }
+        let delta = self.alloc_reg();
+        self.emit(Insn::LoadConst(
+            delta,
+            Box::new(Value::from_u64(u64::from(width - 1), 32)),
+        ));
+        let other = self.alloc_reg();
+        if *kind == RangeKind::IndexedUp {
+            self.emit(Insn::Add(other, idx, delta));
+            (other, idx)
+        } else {
+            self.emit(Insn::Sub(other, idx, delta));
+            self.emit(Insn::SetSigned(other));
+            (idx, other)
+        }
     }
 
     /// `emit_rebased_index` for a 64-bit signed index: the label it subtracts
@@ -1166,10 +1273,7 @@ impl<'a> BytecodeCompiler<'a> {
         if base_lo == 0 {
             return wide;
         }
-        let mut base = Value::from_u64(base_lo as u64, 64);
-        base.is_signed = true;
-        let base_reg = self.alloc_reg();
-        self.emit(Insn::LoadConst(base_reg, Box::new(base)));
+        let base_reg = self.signed_label(base_lo);
         let adj = self.alloc_reg();
         self.emit(Insn::Sub(adj, wide, base_reg));
         adj

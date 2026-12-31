@@ -3621,7 +3621,7 @@ impl Simulator {
                         && !self.has_queue_var(&*bname)
                         && !self.has_assoc_entry(&*bname)
                     {
-                        let idx = self.eval_expr(index).to_i64()?;
+                        let idx = self.eval_expr(index).to_index()?;
                         if let Some(id) = self.get_array_elem_id(&bname, idx) {
                             // A packed-arena cell is pinned inside the arena
                             // (`force_cell` / `release_cell`), not through the
@@ -3661,7 +3661,7 @@ impl Simulator {
             && bh.path.iter().all(|s| s.selects.is_empty())
         {
             let bn = self.resolve_hier_name(bh);
-            let idx = self.eval_expr(index).to_i64()?;
+            let idx = self.eval_expr(index).to_index()?;
             format!("{}[{}]", bn, idx)
         } else {
             return None;

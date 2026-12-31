@@ -591,19 +591,24 @@ impl<'a> BytecodeCompiler<'a> {
     /// truncation. Widen small signed indices before subtracting the origin.
     fn compile_packed_store_slot(&mut self, expr: &Expression, dim: (i64, i64)) -> Option<RegId> {
         let index = self.compile_expr(expr, 0)?;
-        let index = if self.lrm_self_width(expr) < 64 {
+        // At 64 bits or more, room for the slots after or before this one.
+        let iw = self.lrm_self_width(expr);
+        let w = if iw < 64 { 64 } else { iw.saturating_add(2) };
+        let index = {
             let wide = self.alloc_reg();
-            self.emit(Insn::MoveResize(wide, index, 64));
+            self.emit(Insn::MoveResize(wide, index, w));
             wide
-        } else {
-            index
         };
         let (left, right) = dim;
         if left >= right && right == 0 {
             return Some(index);
         }
         let origin = self.alloc_reg();
-        self.emit(Insn::LoadConst(origin, Box::new(Value::from_u64(right as u64, 64))));
+        let mut label = Value::from_u64(right as u64, 64);
+        label.is_signed = true;
+        let mut label = label.resize(w);
+        label.is_signed = false;
+        self.emit(Insn::LoadConst(origin, Box::new(label)));
         let slot = self.alloc_reg();
         self.emit(if left >= right {
             Insn::Sub(slot, index, origin)
@@ -1557,32 +1562,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 };
                                 // §7.4.1: rebase for non-zero-based vectors.
                                 let idx = self.rebased_part_base(hier, left, idx);
-                                let (hi_reg, lo_reg) = if width == 1 {
-                                    (idx, idx)
-                                } else {
-                                    let delta = self.alloc_reg();
-                                    self.emit(Insn::LoadConst(
-                                        delta,
-                                        Box::new(Value::from_u64((width - 1) as u64, 32)),
-                                    ));
-                                    let other = self.alloc_reg();
-                                    if *kind == RangeKind::IndexedUp {
-                                        self.emit(Insn::Add(other, idx, delta));
-                                        (other, idx)
-                                    } else {
-                                        self.emit(Insn::Sub(other, idx, delta));
-                                        // §11.5.1 / issue #2028 #3: the low
-                                        // bound `idx - (W-1)` can be negative
-                                        // (unsigned `idx < W-1` underflows a
-                                        // 32-bit `Sub` to 2^32-2). Mark it
-                                        // signed so the runtime `to_index`
-                                        // recovers the negative bound and
-                                        // clips only the dropped low bits
-                                        // instead of clobbering the vector.
-                                        self.emit(Insn::SetSigned(other));
-                                        (idx, other)
-                                    }
-                                };
+                                let (hi_reg, lo_reg) = self.emit_part_bounds(kind, idx, width);
                                 self.emit(Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(
                                     as_sig_id(id),
                                     hi_reg,
@@ -1639,23 +1619,8 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.bail("nba_range_base");
                                 return false;
                             };
-                            let (hi_reg, lo_reg) = if width == 1 {
-                                (idx, idx)
-                            } else {
-                                let delta = self.alloc_reg();
-                                self.emit(Insn::LoadConst(
-                                    delta,
-                                    Box::new(Value::from_u64((width - 1) as u64, 32)),
-                                ));
-                                let other = self.alloc_reg();
-                                if *kind == RangeKind::IndexedUp {
-                                    self.emit(Insn::Add(other, idx, delta));
-                                    (other, idx)
-                                } else {
-                                    self.emit(Insn::Sub(other, idx, delta));
-                                    (idx, other)
-                                }
-                            };
+                            let idx = self.zero_based_part_base(left, idx);
+                            let (hi_reg, lo_reg) = self.emit_part_bounds(kind, idx, width);
                             self.emit(Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(
                                 as_sig_id(id),
                                 hi_reg,
@@ -1703,34 +1668,12 @@ impl<'a> BytecodeCompiler<'a> {
                                         let base = self.compile_expr(left, 0);
                                         let w = self
                                             .fold_select_i64(right)
-                                            .and_then(|w| u64::try_from(w).ok())
+                                            .and_then(|w| u32::try_from(w).ok())
                                             .filter(|&w| w > 0);
-                                        match (base, w) {
-                                            (Some(b), Some(w)) => {
-                                                let other = self.alloc_reg();
-                                                let delta = Value::from_u64(w - 1, 32);
-                                                if matches!(kind, RangeKind::IndexedUp) {
-                                                    // hi = base + w - 1, lo = base
-                                                    self.emit(Insn::BinOpConst(BinOpConstData::boxed(
-                                                        other,
-                                                        b,
-                                                        Box::new(delta),
-                                                        BinOpConstKind::Add,
-                                                    )));
-                                                    Some((other, b))
-                                                } else {
-                                                    // hi = base, lo = base - w + 1
-                                                    let dreg = self.alloc_reg();
-                                                    self.emit(Insn::LoadConst(
-                                                        dreg,
-                                                        Box::new(delta),
-                                                    ));
-                                                    self.emit(Insn::Sub(other, b, dreg));
-                                                    Some((b, other))
-                                                }
-                                            }
-                                            _ => None,
-                                        }
+                                        base.zip(w).map(|(base, w)| {
+                                            let base = self.zero_based_part_base(left, base);
+                                            self.emit_part_bounds(kind, base, w)
+                                        })
                                     }
                                 };
                                 if let Some((hi_reg, lo_reg)) = regs {
@@ -3500,33 +3443,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 };
                                 // §7.4.1: rebase for non-zero-based vectors.
                                 let idx = self.rebased_part_base(hier, left, idx);
-                                let (hi_reg, lo_reg) = if width == 1 {
-                                    (idx, idx)
-                                } else {
-                                    let delta = self.alloc_reg();
-                                    self.emit(Insn::LoadConst(
-                                        delta,
-                                        Box::new(Value::from_u64((width - 1) as u64, 32)),
-                                    ));
-                                    let other = self.alloc_reg();
-                                    if *kind == RangeKind::IndexedUp {
-                                        self.emit(Insn::Add(other, idx, delta));
-                                        // §11.5.1: `i +: w` past the bottom
-                                        // gives a negative hi (e.g. base=-23
-                                        // on `[81:-15]` → idx=-8, hi=-1); mark
-                                        // it signed so the store sees the
-                                        // negative bound, not a wrapped u32.
-                                        self.emit(Insn::SetSigned(other));
-                                        (other, idx)
-                                    } else {
-                                        self.emit(Insn::Sub(other, idx, delta));
-                                        // §11.5.1 / issue #2028 #3: see the
-                                        // NBA path above — the low bound can
-                                        // be negative, so mark it signed.
-                                        self.emit(Insn::SetSigned(other));
-                                        (idx, other)
-                                    }
-                                };
+                                let (hi_reg, lo_reg) = self.emit_part_bounds(kind, idx, width);
                                 self.emit(Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(
                                     as_sig_id(id),
                                     hi_reg,
@@ -3608,23 +3525,8 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.bail("blocking_range_base");
                                 return false;
                             };
-                            let (hi_reg, lo_reg) = if width == 1 {
-                                (idx, idx)
-                            } else {
-                                let delta = self.alloc_reg();
-                                self.emit(Insn::LoadConst(
-                                    delta,
-                                    Box::new(Value::from_u64((width - 1) as u64, 32)),
-                                ));
-                                let other = self.alloc_reg();
-                                if *kind == RangeKind::IndexedUp {
-                                    self.emit(Insn::Add(other, idx, delta));
-                                    (other, idx)
-                                } else {
-                                    self.emit(Insn::Sub(other, idx, delta));
-                                    (idx, other)
-                                }
-                            };
+                            let idx = self.zero_based_part_base(left, idx);
+                            let (hi_reg, lo_reg) = self.emit_part_bounds(kind, idx, width);
                             self.emit(Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(
                                 as_sig_id(id),
                                 hi_reg,
@@ -3706,30 +3608,10 @@ impl<'a> BytecodeCompiler<'a> {
                                 } else {
                                     match self.eval_const_self(right) {
                                         Some(width) if width > 0 => {
-                                            match self.compile_expr(left, 0) {
-                                                Some(base) if width == 1 => Some((base, base)),
-                                                Some(base) => {
-                                                    let delta = self.alloc_reg();
-                                                    self.emit(Insn::LoadConst(
-                                                        delta,
-                                                        Box::new(Value::from_u64(
-                                                            (width - 1) as u64,
-                                                            32,
-                                                        )),
-                                                    ));
-                                                    let other = self.alloc_reg();
-                                                    if *kind == RangeKind::IndexedUp {
-                                                        // lo = base, hi = base + w - 1
-                                                        self.emit(Insn::Add(other, base, delta));
-                                                        Some((other, base))
-                                                    } else {
-                                                        // hi = base, lo = base - w + 1
-                                                        self.emit(Insn::Sub(other, base, delta));
-                                                        Some((base, other))
-                                                    }
-                                                }
-                                                None => None,
-                                            }
+                                            self.compile_expr(left, 0).map(|base| {
+                                                let base = self.zero_based_part_base(left, base);
+                                                self.emit_part_bounds(kind, base, width)
+                                            })
                                         }
                                         _ => None,
                                     }

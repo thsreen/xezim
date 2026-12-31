@@ -34,3 +34,5 @@ mod power_off_speed;
 mod powered_off_values;
 mod supply_net_resolve;
 mod unnamed_generate_blocks;
+mod select_bounds;
+mod wide_vectors;

@@ -4737,10 +4737,8 @@ pub fn lower_two_state(
                 });
             }
             // §11.5.1 indexed part-select `base[idx +: w]` / `base[idx -: w]`
-            // with a constant width. The index is runtime; the base is an
-            // X-free two-state pattern, so an out-of-range index truncates the
-            // read to the in-range bits (no x fill). Computed as a dynamic
-            // shift+mask, matching `oob_range_select` on a clean value.
+            // with a constant width and a run-time index, as a dynamic
+            // shift and mask.
             Insn::RangeSelectW(b_range_select_w) => {let (d, base, idx, w, up) = (&b_range_select_w.dest, &b_range_select_w.base, &b_range_select_w.idx, &b_range_select_w.width, &b_range_select_w.up);
                 narrow_reg!(rw, *base, "wide operand (rngselw)");
                 let wi = narrow_reg!(rw, *idx, "wide part-select index");
@@ -4750,6 +4748,12 @@ pub fn lower_two_state(
                 let w = *w;
                 if w == 0 || w > 64 || rw[*base as usize].unwrap() > 64 {
                     gate!("bare bail at bytecode.rs:range-select-w");
+                }
+                // §11.5.1: a position outside the operand reads x, which
+                // the executors do not form here, so no index may reach one.
+                let inside = u64::from(w) + ts_mask(wi) <= u64::from(rw[*base as usize].unwrap());
+                if !*up || mn!(*idx) || !inside {
+                    gate!("part-select may leave its operand");
                 }
                 def!(rw, *d, w);
                 out.push(TsInsn::RangeSelW {

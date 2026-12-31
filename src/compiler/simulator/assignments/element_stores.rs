@@ -140,7 +140,7 @@ impl Simulator {
         if idx_val.has_xz() {
             return Some(false);
         }
-        let Some(idx) = idx_val.to_i64() else {
+        let Some(idx) = idx_val.to_index() else {
             return Some(false);
         };
         if idx < 0 {

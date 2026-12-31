@@ -1613,7 +1613,7 @@ impl Simulator {
                 if lval_b.has_xz() || rval_b.has_xz() {
                     return false;
                 }
-                let (Some(mut li), Some(mut ri)) = (lval_b.to_i64(), rval_b.to_i64()) else {
+                let (Some(mut li), Some(mut ri)) = (select_bound(&lval_b), select_bound(&rval_b)) else {
                     return false;
                 };
                 // Offset a part-select's bit indices by the declared lower
@@ -1938,13 +1938,12 @@ impl Simulator {
                         // a[0][0:7] = v`): labels mirror against the right
                         // bound — physical = right - label — so the formed
                         // [msb:lsb] label pair swaps and shifts as one.
+                        // Label `p` past the right bound is below bit 0:
+                        // as above, only the loop bounds are clamped.
                         let _ = dl;
-                        let (new_msb, new_lsb) = (
-                            (dr - lsb as i64).max(0) as usize,
-                            (dr - msb as i64).max(0) as usize,
-                        );
-                        msb = new_msb;
-                        lsb = new_lsb;
+                        (src_base, msb_i) = (dr - msb_i, dr - lsb_i);
+                        msb = msb_i.max(0) as usize;
+                        lsb = src_base.max(0) as usize;
                     }
                 }
                 // Unpacked array slice assignment: copy element-by-element
@@ -2027,7 +2026,7 @@ impl Simulator {
                             assoc_default = self.assoc_missing_elem_value(&base);
                             return Some(format!("{}[{}]", base, key));
                         }
-                        let index = index_value.to_i64()?;
+                        let index = index_value.to_index()?;
                         Some(format!("{}[{}]", base, index))
                     });
                     if let Some(element_name) = element_name {
@@ -2216,7 +2215,7 @@ impl Simulator {
                         }
                         for i in lsb..=hi {
                             let src = if src_base < 0 {
-                                i as i64 + src_base
+                                i as i64 - src_base
                             } else {
                                 i as i64 - lsb as i64
                             };
@@ -2887,7 +2886,7 @@ impl Simulator {
                             .contains_key(&*arr_name)
                         {
                             let idxv = self.eval_expr(index);
-                            if let Some(idx) = idxv.to_i64().filter(|_| !idxv.has_xz()) {
+                            if let Some(idx) = idxv.to_index() {
                                 let ename = format!("{}[{}]", arr_name, idx);
                                 let two_state = self.name_is_two_state(&arr_name);
                                 if let Some(cur) = self.get_signal_value_by_name(&ename) {
@@ -3347,7 +3346,9 @@ impl Simulator {
                                     self.class_vif_decl(cn, &prop_base).is_some()
                                 });
                                 if is_vif {
-                                    let idx = self.eval_expr(index).to_u64().unwrap_or(0);
+                                    let Some(idx) = self.eval_expr(index).to_index() else {
+                                        return false; // §7.4.6
+                                    };
                                     let key_prop = format!("{}[{}]", prop_base, idx);
                                     if let Some((bound_name, _modport)) = self
                                         .virtual_iface_bindings

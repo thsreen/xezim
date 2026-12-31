@@ -4408,7 +4408,7 @@ impl Simulator {
             let mut cur = lvalue;
             let mut idx = vec![indices[0]];
             while let ExprKind::Index { expr, index } = &cur.kind {
-                idx.insert(0, self.eval_expr(index).to_i64().unwrap_or(0));
+                idx.insert(0, self.eval_expr(index).to_index().unwrap_or(i64::MIN));
                 cur = expr;
             }
             let base_name = match &cur.kind {
@@ -6299,7 +6299,7 @@ impl Simulator {
         if idx.has_xz() {
             return Self::sv_byte(0);
         }
-        let byte = match idx.to_i64() {
+        let byte = match idx.to_index() {
             Some(i) if i >= 0 => base.sv_string_getc(i as usize),
             _ => 0,
         };
@@ -10264,7 +10264,7 @@ impl Simulator {
             } else if self.has_assoc_entry(&*bname) {
                 Some(self.assoc_key_str(&bname, &iv))
             } else {
-                Some(iv.to_i64().unwrap_or(0).to_string())
+                iv.to_index().map(|i| i.to_string())
             }
         };
         self.pattern_nba_leaves = capture;

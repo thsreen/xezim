@@ -154,11 +154,7 @@ Insn::CaseEq(d, l, r) => {
 Insn::CaseLut(b_case_lut) => {
     let (d, src, lut) = (&b_case_lut.dest, &b_case_lut.base, b_case_lut);
     let s = &$r[*src as usize];
-    let hit = if s.has_xz() {
-        None
-    } else {
-        s.to_u64().and_then(|i| lut.table.get(i as usize))
-    };
+    let hit = table_index(s).and_then(|i| lut.table.get(i));
     let src = hit.unwrap_or(&lut.default);
     $r[*d as usize].copy_from(src);
 }
@@ -242,10 +238,9 @@ Insn::RangeSelectW(b_range_select_w) => {
     let (d, base, idx, w, up) = (&b_range_select_w.dest, &b_range_select_w.base, &b_range_select_w.idx, &b_range_select_w.width, &b_range_select_w.up);
     // §11.5.1: an x/z index reads a whole-x select of the
     // declared width; otherwise the bounds are formed here.
-    let dv = match $r[*idx as usize].to_index() {
+    let dv = match select_index(&$r[*idx as usize]) {
         None => Value::new(*w),
         Some(i) => {
-            let i = i as i32 as i64;
             let (lo, hi) = if *up {
                 (i, i + *w as i64 - 1)
             } else {
@@ -268,14 +263,11 @@ Insn::RangeSelect(b_range_select) => {
     // (an indexed form's bounds differ by the constant width
     // even when the base is unknown).
     let (av, bv) = (&$r[*l as usize], &$r[*r as usize]);
-    let (Some(a), Some(b)) = (av.to_index(), bv.to_index()) else {
-        let a = av.to_u64().unwrap_or(0) as u32 as i32 as i64;
-        let b = bv.to_u64().unwrap_or(0) as u32 as i32 as i64;
-        $r[*d as usize] = Value::new(((a - b).unsigned_abs() + 1) as u32);
+    let (Some(a), Some(b)) = (select_index(av), select_index(bv)) else {
+                $r[*d as usize] = Value::new(lost_select_width(av, bv));
         $p += 1;
         continue;
     };
-    let (a, b) = (a as i32 as i64, b as i32 as i64);
     let (lo, hi) = (a.min(b), a.max(b));
     $r[*d as usize] = oob_range_select(&$r[*base as usize], hi, lo);
 }
@@ -365,14 +357,9 @@ Insn::CaseJump(src, cj) => {
     // chain it replaces; any x/z bit matches no constant
     // pattern -> default (table holes also hold default).
     let s = &$r[*src as usize];
-    let t = if s.has_xz() {
-        cj.default
-    } else {
-        match s.to_u64() {
-            Some(i) => cj.table.get(i as usize).copied().unwrap_or(cj.default),
-            None => cj.default,
-        }
-    };
+    let t = table_index(s)
+        .and_then(|i| cj.table.get(i).copied())
+        .unwrap_or(cj.default);
     $p = t as usize;
     continue;
 }
@@ -614,9 +601,8 @@ impl Simulator {
                     // slice's width. Otherwise read the slice in place; the
                     // signal is never copied.
                     let lo_v = &vm_regs[*lo_reg as usize];
-                    vm_regs[*d as usize] = match lo_v.to_index() {
+                    vm_regs[*d as usize] = match select_index(lo_v) {
                         Some(lo) => {
-                            let lo = lo as i32 as i64;
                             oob_range_select(
                                 &signal_table[*sig_id as usize],
                                 lo + *w as i64 - 1,
@@ -858,11 +844,7 @@ impl Simulator {
                         // out-of-range arm yields x. `to_u64()` masks x bits to
                         // ZERO and never returns None, so it cannot be used to
                         // detect this -- the old code silently read arr[0].
-                        if ir.has_xz() {
-                            i64::MIN
-                        } else {
-                            ir.to_u64().unwrap_or(0) as i64
-                        }
+                        array_index(ir)
                     };
                     let id = resolve_bytecode_array_elem(
                         array_name,
@@ -890,6 +872,8 @@ impl Simulator {
                         } else {
                             Value::new(w)
                         };
+                        vm_regs[*dest as usize].is_signed =
+                            bytecode_array_is_signed(array_name, array_first_id, signal_table);
                     }
                 }
                 Insn::NbaAssignArray(b_nba_assign_array) => {
@@ -1132,9 +1116,8 @@ impl Simulator {
                     // slice's width. Otherwise read the slice in place; the
                     // signal is never copied.
                     let lo_v = &vm_regs[*lo_reg as usize];
-                    vm_regs[*d as usize] = match lo_v.to_index() {
+                    vm_regs[*d as usize] = match select_index(lo_v) {
                         Some(lo) => {
-                            let lo = lo as i32 as i64;
                             oob_range_select(&view[*sig_id as usize], lo + *w as i64 - 1, lo)
                         }
                         None => Value::new(*w),
@@ -1202,11 +1185,7 @@ impl Simulator {
                         // out-of-range arm yields x. `to_u64()` masks x bits to
                         // ZERO and never returns None, so it cannot be used to
                         // detect this -- the old code silently read arr[0].
-                        if ir.has_xz() {
-                            i64::MIN
-                        } else {
-                            ir.to_u64().unwrap_or(0) as i64
-                        }
+                        array_index(ir)
                     };
                     let id = resolve_bytecode_array_elem(
                         array_name,
@@ -1231,6 +1210,8 @@ impl Simulator {
                         } else {
                             Value::new(w)
                         };
+                        vm_regs[*dest as usize].is_signed =
+                            bytecode_array_is_signed(array_name, array_first_id, view);
                     }
                 }
                 // ── Immediate (blocking) writes — comb semantics ──
@@ -4225,10 +4206,9 @@ impl Simulator {
                 Insn::RangeSelectW(b_range_select_w1) => {let (d, base, idx, w, up) = (&b_range_select_w1.dest, &b_range_select_w1.base, &b_range_select_w1.idx, &b_range_select_w1.width, &b_range_select_w1.up);
                     // §11.5.1: an x/z index reads a whole-x select of the
                     // declared width; otherwise the bounds are formed here.
-                    let dv = match self.vm_regs[*idx as usize].to_index() {
+                    let dv = match select_index(&self.vm_regs[*idx as usize]) {
                         None => Value::new(*w),
                         Some(i) => {
-                            let i = i as i32 as i64;
                             let (lo, hi) = if *up {
                                 (i, i + *w as i64 - 1)
                             } else {
@@ -4243,14 +4223,11 @@ impl Simulator {
                     // §11.5.1 signed low-bound recovery — see the twin site.
                     // §11.5.1: an x/z bound selects nothing (see the twin site).
                     let (av, bv) = (&self.vm_regs[*l as usize], &self.vm_regs[*r as usize]);
-                    let (Some(a), Some(b)) = (av.to_index(), bv.to_index()) else {
-                        let a = av.to_u64().unwrap_or(0) as u32 as i32 as i64;
-                        let b = bv.to_u64().unwrap_or(0) as u32 as i32 as i64;
-                        self.vm_regs[*d as usize] = Value::new(((a - b).unsigned_abs() + 1) as u32);
+                    let (Some(a), Some(b)) = (select_index(av), select_index(bv)) else {
+                                                self.vm_regs[*d as usize] = Value::new(lost_select_width(av, bv));
                         pc += 1;
                         continue;
                     };
-                    let (a, b) = (a as i32 as i64, b as i32 as i64);
                     let (lo, hi) = (a.min(b), a.max(b));
                     self.vm_regs[*d as usize] =
                         oob_range_select(&self.vm_regs[*base as usize], hi, lo);
@@ -4274,9 +4251,8 @@ impl Simulator {
                     // §11.5.1: an x/z offset selects nothing — whole-x at the
                     // slice's width. Otherwise read the slice in place.
                     let lo_v = &self.vm_regs[*lo_reg as usize];
-                    let out = match lo_v.to_index() {
+                    let out = match select_index(lo_v) {
                         Some(lo) => {
-                            let lo = lo as i32 as i64;
                             oob_range_select(
                                 &self.signal_table[*sig_id as usize],
                                 lo + *w as i64 - 1,
@@ -4562,14 +4538,9 @@ impl Simulator {
                     // chain it replaces; any x/z bit matches no constant
                     // pattern -> default (table holes also hold default).
                     let s = &self.vm_regs[*src as usize];
-                    let t = if s.has_xz() {
-                        cj.default
-                    } else {
-                        match s.to_u64() {
-                            Some(i) => cj.table.get(i as usize).copied().unwrap_or(cj.default),
-                            None => cj.default,
-                        }
-                    };
+                    let t = table_index(s)
+        .and_then(|i| cj.table.get(i).copied())
+        .unwrap_or(cj.default);
                     pc = t as usize;
                     continue;
                 }
@@ -5626,11 +5597,7 @@ impl Simulator {
                         // out-of-range arm yields x. `to_u64()` masks x bits to
                         // ZERO and never returns None, so it cannot be used to
                         // detect this -- the old code silently read arr[0].
-                        if ir.has_xz() {
-                            i64::MIN
-                        } else {
-                            ir.to_u64().unwrap_or(0) as i64
-                        }
+                        array_index(ir)
                     };
                     if let Some(eid) = resolve_bytecode_array_elem(
                         array_name,
@@ -5707,6 +5674,11 @@ impl Simulator {
                             };
                             vm_store(&mut self.vm_regs[*dest as usize], 0, xm, w, false);
                         }
+                        self.vm_regs[*dest as usize].is_signed = bytecode_array_is_signed(
+                            array_name,
+                            &self.array_first_id,
+                            &self.signal_table,
+                        );
                     }
                 }
                 Insn::NbaAssignArray(b_nba_assign_array2) => {let (array_name, idx_reg, val_reg, width) = (&b_nba_assign_array2.array, &b_nba_assign_array2.index_reg, &b_nba_assign_array2.value_reg, &b_nba_assign_array2.width);
@@ -5813,16 +5785,15 @@ impl Simulator {
                         &self.array_first_id,
                         &self.signal_name_to_id,
                     ) {
-                        let (Some(hi), Some(lo)) = (
-                            self.vm_regs[*hi_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
-                            self.vm_regs[*lo_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
+                        let Some((low, high, val)) = elem_range_store(
+                            &self.vm_regs[*hi_reg as usize],
+                            &self.vm_regs[*lo_reg as usize],
+                            &self.vm_regs[*val_reg as usize],
                         ) else {
                             pc += 1;
                             continue;
                         };
-                        let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
-                        let w = high - low + 1;
-                        let val = self.vm_regs[*val_reg as usize].resize_for_assign(w);
+                        let val = val.resize_for_assign(high - low + 1);
                         if is_packed_id(eid) {
                             // Issue #147: no signal_widths/table slot for an
                             // arena id (the indexing below would panic).
@@ -5993,16 +5964,15 @@ impl Simulator {
                         &self.array_first_id,
                         &self.signal_name_to_id,
                     ) {
-                        let (Some(hi), Some(lo)) = (
-                            self.vm_regs[*hi_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
-                            self.vm_regs[*lo_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
+                        let Some((low, high, val)) = elem_range_store(
+                            &self.vm_regs[*hi_reg as usize],
+                            &self.vm_regs[*lo_reg as usize],
+                            &self.vm_regs[*val_reg as usize],
                         ) else {
                             pc += 1;
                             continue;
                         };
-                        let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
-                        let w = high - low + 1;
-                        let val = self.vm_regs[*val_reg as usize].resize(w);
+                        let val = val.resize(high - low + 1);
                         if is_packed_id(eid) {
                             // Blocking splice into a packed cell — immediate,
                             // like assign_value's packed path; the per-signal

@@ -5095,14 +5095,18 @@ impl Simulator {
                 let rname = self.resolve_hier_name(rh);
                 let lshape = self.array_nd_opt(&*lname).map(|(s, w)| (s.to_vec(), w));
                 let rshape = self.array_nd_opt(&*rname).map(|(s, w)| (s.to_vec(), w));
-                if let (Some((ls, _)), Some((rs, _))) = (lshape, rshape) {
+                if let (Some((ls, _)), Some((rs, elem_w))) = (lshape, rshape) {
                     if ls.len() == rs.len() && lrev.len() < ls.len() && lrev.len() == rrev.len() {
                         let given = lrev.len();
                         let mut l_prefix = lname.clone();
                         let mut r_prefix = rname.clone();
                         for i in (0..given).rev() {
-                            let lv = self.eval_expr(lrev[i]).to_u64().unwrap_or(0) as i64;
-                            let rv = self.eval_expr(rrev[i]).to_u64().unwrap_or(0) as i64;
+                            // §7.4.6: a row at an unknown index is not
+                            // written, and reads x.
+                            let rv = self.eval_expr(rrev[i]).to_index().unwrap_or(i64::MIN);
+                            let Some(lv) = self.eval_expr(lrev[i]).to_index() else {
+                                return;
+                            };
                             l_prefix = std::borrow::Cow::Owned(format!("{}[{}]", l_prefix, lv));
                             r_prefix = std::borrow::Cow::Owned(format!("{}[{}]", r_prefix, rv));
                         }
@@ -5127,8 +5131,9 @@ impl Simulator {
                                     self.copy_unpacked_struct(&lp, &rp, &su.clone());
                                     continue;
                                 }
-                                let v =
-                                    self.get_signal_value_by_name(&rp).unwrap_or(Value::zero(1));
+                                let v = self
+                                    .get_signal_value_by_name(&rp)
+                                    .unwrap_or_else(|| Value::new(elem_w));
                                 self.set_signal_value_by_name(&lp, v);
                             }
                             self.settle_after_proc_write();

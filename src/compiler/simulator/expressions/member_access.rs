@@ -110,10 +110,9 @@ impl Simulator {
             }
             w /= count;
             let iv = self.eval_expr(ie);
-            let off = (!iv.has_xz())
-                .then(|| iv.to_i64())
-                .flatten()
-                .map(|i| i - l.min(r))
+            let off = iv
+                .to_index()
+                .map(|i| i.saturating_sub(l.min(r)))
                 .filter(|&o| o >= 0 && (o as u64) < count);
             match off {
                 Some(o) if known => {

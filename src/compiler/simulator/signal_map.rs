@@ -126,6 +126,21 @@ pub(super) fn bytecode_array_is_two_state(
     }
 }
 
+/// Whether the elements of `array` are signed, which an x read through an
+/// x/z or out-of-range index is extended by as well (§7.4.5, §10.7).
+pub(super) fn bytecode_array_is_signed(
+    array: &super::bytecode::ArrayOperand,
+    array_first_id: &HashMap<Arc<str>, (usize, i64, i64)>,
+    signal_table: &[Value],
+) -> bool {
+    match array {
+        super::bytecode::ArrayOperand::Dense { elem_signed, .. } => *elem_signed,
+        super::bytecode::ArrayOperand::Named(_) => bytecode_array_first_id(array, array_first_id)
+            .and_then(|f| signal_table.get(f))
+            .is_some_and(|v| v.is_signed),
+    }
+}
+
 /// Every array access in a compiled block lands here; on a CPU core all of
 /// them are `Dense` (a bounds check and an add), so that arm is inlined
 /// at the thirteen call sites and only the name-keyed lookup stays out of

@@ -1462,6 +1462,14 @@ impl<'a> BytecodeCompiler<'a> {
             if val_reg != r2 {
                 continue;
             }
+            // The fused form copies the element's bits. A wider target has to
+            // extend them first, by the element's sign (IEEE 1800-2023
+            // §10.7), which the three instructions do, also for the x an
+            // unknown index reads: `reg [31:0] q; q <= m[i]` of a signed or
+            // an x 16-bit element came out wrong.
+            if !matches!(bx.array.as_ref(), ArrayOperand::Dense { elem_w, .. } if *elem_w >= width) {
+                continue;
+            }
             // Control must fall through i → k → j: no branch may land on
             // anything from i+1 through j, or the fused form would swallow an
             // entry point.

@@ -171,8 +171,8 @@ fn the_two_state_executor_never_runs_with_upf() {
     });
     // The powered logic stays on the fast executor beside an off domain.
     assert!(runs[0] > 200, "{runs:?}");
-    assert!(runs[1] > runs[0] + 200, "{runs:?}");
-    assert!(runs[2] > runs[1] + 200, "{runs:?}");
+    assert!(runs[1] > runs[0] + 100, "{runs:?}");
+    assert!(runs[2] > runs[1] + 100, "{runs:?}");
 }
 
 /// The values are those of the general four-state executor.

@@ -61,7 +61,7 @@ impl Simulator {
             if bit_val.has_xz() {
                 return false;
             }
-            let Some(bit) = bit_val.to_i64() else {
+            let Some(bit) = bit_val.to_index() else {
                 return false;
             };
             let range = self
@@ -192,7 +192,7 @@ impl Simulator {
                 let range = if let Some(dims) = self.class_prop_packed_dims(h, prop) {
                     Self::packed_chain_slice(cur.width as u64, &dims, &[idx])
                 } else {
-                    idx.to_i64()
+                    idx.to_index()
                         .filter(|&i| i >= 0 && i < cur.width as i64)
                         .map(|i| (i as u64, 1))
                 };
@@ -225,7 +225,9 @@ impl Simulator {
                             if idx_v.has_xz() {
                                 return false; // §11.5.1: x/z index selects nothing
                             }
-                            let l = idx_v.to_i64().unwrap_or(i64::MIN);
+                            let Some(l) = idx_v.to_index() else {
+                                return false;
+                            };
                             let phys = if dl >= dr { l - dr } else { dr - l };
                             if phys < 0 || phys >= cur.width as i64 {
                                 return false; // out-of-range bit write discarded
@@ -282,7 +284,9 @@ impl Simulator {
                     if idx_v.has_xz() {
                         return false; // §11.5.1: x/z index selects nothing
                     }
-                    let idx = idx_v.to_i64().unwrap_or(i64::MIN);
+                    let Some(idx) = idx_v.to_index() else {
+                        return false;
+                    };
                     // A variable stored whole in one known place — the call
                     // frame or a table signal — takes the element in place.
                     // Reading the vector out, setting the element's bits and
@@ -919,7 +923,9 @@ impl Simulator {
                     if idx_v.has_xz() {
                         return false; // §11.5.1: x/z index selects nothing
                     }
-                    let i = idx_v.to_i64().unwrap_or(0);
+                    let Some(i) = idx_v.to_index() else {
+                        return false;
+                    };
                     if let Some(mut cur) = self.get_signal_value_by_name(&base) {
                         if i >= 0 && i < i64::from(cur.width) {
                             let nb = Self::coerce_bit_two_state(
@@ -1252,7 +1258,7 @@ impl Simulator {
                         let mut elem = base_name.to_string();
                         for ix in rev_idxs[1..].iter().rev() {
                             let v = self.eval_expr(ix);
-                            let Some(k) = v.to_i64().filter(|_| !v.has_xz()) else {
+                            let Some(k) = v.to_index() else {
                                 return false; // §7.4.6: an x/z index writes nothing
                             };
                             elem.push_str(&format!("[{}]", k));
@@ -1283,7 +1289,7 @@ impl Simulator {
                                 .or_else(|| (ew > 0).then(|| Value::from_u64(0, ew)))
                             {
                                 let bv = self.eval_expr(index);
-                                if let Some(b) = bv.to_i64().filter(|_| !bv.has_xz()) {
+                                if let Some(b) = bv.to_index() {
                                     if b >= 0 && b < i64::from(cur.width) {
                                         let mut nv = cur.clone();
                                         let nb = Self::coerce_bit_two_state(
@@ -1331,7 +1337,11 @@ impl Simulator {
                 if self.has_array_entry(&*name)
                     && !self.has_array_2d_or_nd(&*name)
                 {
-                    let i = self.eval_expr(inner_idx).to_i64().unwrap_or(0);
+                    // §7.4.6: an x/z word index names no element. It read
+                    // as 0, so `mem[k][3] = 1` stored to `mem[0]`.
+                    let Some(i) = self.eval_expr(inner_idx).to_index() else {
+                        return false;
+                    };
                     let elem = format!("{}[{}]", name, i);
                     if let Some(&id) = self.signal_name_to_id.get(elem.as_str()) {
                         if let Some(changed) =
@@ -1360,7 +1370,7 @@ impl Simulator {
                 // excluded again here for safety.
                 {
                     let iv = self.eval_expr(inner_idx);
-                    if let Some(i) = iv.to_i64().filter(|_| !iv.has_xz()) {
+                    if let Some(i) = iv.to_index() {
                         let elem = format!("{}[{}]", name, i);
                         // Only a RUNTIME-declared element (no compact
                         // id) takes this route: a registered element
@@ -1374,7 +1384,7 @@ impl Simulator {
                         {
                             if let Some(cur) = self.get_signal_value_by_name(&elem) {
                                 let bv = self.eval_expr(index);
-                                if let Some(b) = bv.to_i64().filter(|_| !bv.has_xz()) {
+                                if let Some(b) = bv.to_index() {
                                     if b >= 0 && b < i64::from(cur.width) {
                                         let mut nv = cur.clone();
                                         let nb = Self::coerce_bit_two_state(
@@ -1636,9 +1646,17 @@ impl Simulator {
                 if let Some(&elem_w) = self.module.packed_signal_elem_widths.get(&*base) {
                     if let Some(&id) = self.signal_name_to_id.get(base.as_ref()) {
                         let total_w = self.signal_widths[id] as usize;
-                        let i = self.eval_expr(outer_idx).to_u64().unwrap_or(0) as usize;
-                        let j = self.eval_expr(index).to_u64().unwrap_or(0) as usize;
-                        let lo = i * (elem_w as usize) + j;
+                        // §11.5.1: an x/z index, or one past its own
+                        // dimension, selects nothing.
+                        let i = dyn_bit_index(&self.eval_expr(outer_idx));
+                        let j = dyn_bit_index(&self.eval_expr(index));
+                        let (Some(i), Some(j)) = (i, j) else {
+                            return false;
+                        };
+                        if j >= elem_w as usize {
+                            return false;
+                        }
+                        let lo = i.saturating_mul(elem_w as usize).saturating_add(j);
                         if lo < total_w {
                             let nb = Self::coerce_bit_two_state(
                                 val.get_bit(0),
@@ -1662,9 +1680,17 @@ impl Simulator {
                     // runtime map, not the compact table.
                     if let Some(cur) = self.get_signal_value_by_name(&base) {
                         let total_w = cur.width as usize;
-                        let i = self.eval_expr(outer_idx).to_u64().unwrap_or(0) as usize;
-                        let j = self.eval_expr(index).to_u64().unwrap_or(0) as usize;
-                        let lo = i * (elem_w as usize) + j;
+                        // §11.5.1: an x/z index, or one past its own
+                        // dimension, selects nothing.
+                        let i = dyn_bit_index(&self.eval_expr(outer_idx));
+                        let j = dyn_bit_index(&self.eval_expr(index));
+                        let (Some(i), Some(j)) = (i, j) else {
+                            return false;
+                        };
+                        if j >= elem_w as usize {
+                            return false;
+                        }
+                        let lo = i.saturating_mul(elem_w as usize).saturating_add(j);
                         if lo < total_w {
                             let nb = Self::coerce_bit_two_state(
                                 val.get_bit(0),
@@ -1717,7 +1743,9 @@ impl Simulator {
                         });
                     if let Some((bound_name, _modport)) = binding {
                         let target = format!("{}.{}", bound_name, sig_member);
-                        let idx = self.eval_expr(index).to_u64().unwrap_or(0) as usize;
+                        let Some(idx) = dyn_bit_index(&self.eval_expr(index)) else {
+                            return false;
+                        };
                         if let Some(prev) = self.get_signal_value_by_name(&target) {
                             let w = prev.width as usize;
                             if idx < w {
@@ -1885,7 +1913,11 @@ impl Simulator {
                         return changed;
                     }
                 }
-                let elem_name = format!("{}[{}]", name, idx_str);
+                let elem_name = if self.is_associative_array(&name) {
+                    format!("{}[{}]", name, idx_str)
+                } else {
+                    format!("{}[{}]", name, label)
+                };
                 if let Some(&id) = self.signal_name_to_id.get(elem_name.as_str()) {
                     let resized = self.fit_value_to_signal(id, val);
                     let changed = self.signal_table[id] != resized;
@@ -1982,7 +2014,7 @@ impl Simulator {
                 if idx_val.has_xz() {
                     return false;
                 }
-                let Some(idx) = idx_val.to_i64() else {
+                let Some(idx) = idx_val.to_index() else {
                     return false;
                 };
                 if idx < 0 {
@@ -2029,7 +2061,9 @@ impl Simulator {
             };
             if let Some(pkey) = pkt_key {
                 let elem_w = *self.module.packed_signal_elem_widths.get(&pkey).unwrap();
-                let idx = idx_val.to_u64().unwrap_or(0) as usize;
+                let Some(idx) = idx_val.to_index() else {
+                    return false;
+                };
                 // Resolve underlying signal by either `name` or `pkey`.
                 let sig_id = self
                     .signal_name_to_id
@@ -2045,7 +2079,7 @@ impl Simulator {
                     }
                     // Normalized for ascending / non-zero-based outer
                     // dims (§7.4.1) — raw idx*w mirrored [0:N-1] slots.
-                    let Some(lo) = self.packed_elem_lsb(&pkey, idx as i64, elem_w) else {
+                    let Some(lo) = self.packed_elem_lsb(&pkey, idx, elem_w) else {
                         return false;
                     };
                     if lo + (elem_w as usize) <= total_w as usize {
@@ -2088,7 +2122,7 @@ impl Simulator {
                             if two_state && piece.has_xz() {
                                 piece = piece.to_two_state();
                             }
-                            let Some(lo) = self.packed_elem_lsb(&pkey, idx as i64, elem_w) else {
+                            let Some(lo) = self.packed_elem_lsb(&pkey, idx, elem_w) else {
                                 return false;
                             };
                             if lo + (elem_w as usize) <= cur.width as usize {
@@ -2128,7 +2162,13 @@ impl Simulator {
                                     {
                                         piece = piece.to_two_state();
                                     }
-                                    let lo = (field_off as usize) + idx * (elem_w as usize);
+                                    let Some(lo) = usize::try_from(idx)
+                                        .ok()
+                                        .and_then(|i| i.checked_mul(elem_w as usize))
+                                        .map(|i| i.saturating_add(field_off as usize))
+                                    else {
+                                        return false;
+                                    };
                                     if lo + (elem_w as usize) <= total_w as usize {
                                         let changed = if let Some(c) =
                                             self.splice_signal_bits(sid, lo, &piece)

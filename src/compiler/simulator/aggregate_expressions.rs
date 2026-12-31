@@ -831,10 +831,10 @@ impl Simulator {
         left: &Expression,
         right: Option<&Expression>,
     ) -> Option<(i64, i64)> {
-        let a = self.eval_expr(left).to_index()?;
+        let a = select_bound(&self.eval_expr(left))?;
         let b = match (kind, right) {
             (Some(kind), Some(right)) => {
-                let n = self.eval_expr(right).to_index()?;
+                let n = select_bound(&self.eval_expr(right))?;
                 match kind {
                     RangeKind::Constant => n,
                     RangeKind::IndexedUp if n > 0 => a.checked_add(n - 1)?,
@@ -1518,9 +1518,9 @@ impl Simulator {
             if iv.has_xz() {
                 return None;
             }
-            let i = iv.to_i64()?;
+            let i = iv.to_index()?;
             let lo_b = dl.min(dr);
-            let off = i - lo_b;
+            let off = i.saturating_sub(lo_b);
             if off < 0 || off as u64 >= count {
                 return None;
             }

@@ -228,7 +228,14 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Normalize a dynamic index register into a 64-bit unsigned zero-based
     /// offset `idx - lo` suitable for `Insn::CaseJump` dispatch.
-    fn normalize_local_array_selector(&mut self, idx_r: RegId, lo: i64) -> RegId {
+    /// An index `e` that 64 bits do not hold beside a label keeps its own
+    /// width: cut to 64 bits, 2**69 + 1 selected element 1.
+    fn normalize_local_array_selector(&mut self, e: &Expression, idx_r: RegId, lo: i64) -> RegId {
+        let w = self.lrm_self_width(e);
+        if w > 64 || (w == 64 && lo != 0) {
+            let wide = self.exact_index(e, idx_r, 2);
+            return self.emit_exact_slot((i64::MAX, lo), wide);
+        }
         let sel = self.alloc_reg();
         self.emit(Insn::MoveResize(sel, idx_r, 64));
         if lo != 0 {
@@ -346,7 +353,7 @@ impl<'a> BytecodeCompiler<'a> {
             x
         };
         self.emit(Insn::LoadConst(out, Box::new(default)));
-        let sel = self.normalize_local_array_selector(idx_r, ab.lo);
+        let sel = self.normalize_local_array_selector(idx, idx_r, ab.lo);
         self.emit_case_jump_array_read(sel, out, &ab.regs);
         Some(out)
     }
@@ -397,7 +404,7 @@ impl<'a> BytecodeCompiler<'a> {
             return Some(true);
         }
         let idx_r = self.compile_expr(idx, 0)?;
-        let sel = self.normalize_local_array_selector(idx_r, ab.lo);
+        let sel = self.normalize_local_array_selector(idx, idx_r, ab.lo);
         self.emit_case_jump_array_write(sel, v, &ab.regs);
         Some(true)
     }
@@ -412,7 +419,7 @@ impl<'a> BytecodeCompiler<'a> {
         let out = self.alloc_reg();
         let default = self.local_bank_default(bank);
         self.emit(Insn::LoadConst(out, Box::new(default)));
-        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
+        let sel = self.normalize_local_array_selector(idx, idx_r, bank.lo);
         let regs: Vec<RegId> = (0..bank.len).map(|i| bank.base + i as RegId).collect();
         self.emit_case_jump_array_read(sel, out, &regs);
         Some(out)
@@ -462,7 +469,7 @@ impl<'a> BytecodeCompiler<'a> {
         let Some(idx_r) = self.compile_expr(idx, 0) else {
             return false;
         };
-        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
+        let sel = self.normalize_local_array_selector(idx, idx_r, bank.lo);
         self.emit_local_bank_store(bank, Err(sel), val_reg);
         true
     }
@@ -611,8 +618,8 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let iv = self.compile_expr(i, 0)?;
         let jv = self.compile_expr(j, 0)?;
-        let si = self.normalize_local_array_selector(iv, bank.lo);
-        let sj = self.normalize_local_array_selector(jv, inner_lo);
+        let si = self.normalize_local_array_selector(i, iv, bank.lo);
+        let sj = self.normalize_local_array_selector(j, jv, inner_lo);
         // Unsigned compares: a negative index wrapped to a huge value.
         self.emit(Insn::ClearSigned(si));
         self.emit(Insn::ClearSigned(sj));
