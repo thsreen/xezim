@@ -164,3 +164,113 @@ fn a_local_memory_takes_the_whole_index() {
         ],
     );
 }
+
+/// Bases at the ends of an `int`: the position of an element is the index
+/// times its width, which wrapped at 32 bits and read element 2.
+#[test]
+fn an_element_position_does_not_wrap() {
+    check(
+        "elements",
+        "reg signed [31:0] i; reg [63:0][31:0] h; reg [159:0] up, dn; wire [159:0] w = h[i +: 5];
+         always @(posedge clk) begin up <= h[i +: 5]; dn <= h[i -: 5]; end",
+        r#"u.h = {64{32'h1234_5678}}; u.i = 32'h8000_0002; TICK
+           $display("R:%h %h %h", u.up, u.dn, u.w);
+           u.i = 4; TICK $display("R:%h %h %h", u.up, u.dn, u.w);"#,
+        &[
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx \
+             xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx \
+             xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "1234567812345678123456781234567812345678 \
+             1234567812345678123456781234567812345678 \
+             1234567812345678123456781234567812345678",
+        ],
+    );
+}
+
+/// §10.4.2: a nonblocking store keeps the index it was scheduled with, at
+/// its whole width. An index above 64 bits stayed a variable, and one of
+/// 2**69 stored to bit 0 of an ascending vector.
+#[test]
+fn a_nonblocking_store_keeps_its_whole_index() {
+    check(
+        "nba_index",
+        "reg [69:0] i, k; reg [0:99] a; reg [7:0] m [0:1][0:1];
+         always @(posedge clk) begin k = i; a[k] <= 1; m[k][1] <= 8'h77; k = 1; end",
+        r#"u.a = 0; u.m[0][1] = 0; u.m[1][1] = 0; u.i = {1'b1, 69'd0}; TICK
+           $display("R:%h %h %h", u.a, u.m[0][1], u.m[1][1]);
+           u.i = 0; TICK $display("R:%h %h %h", u.a, u.m[0][1], u.m[1][1]);"#,
+        &[
+            "0000000000000000000000000 00 00",
+            "8000000000000000000000000 77 00",
+        ],
+    );
+}
+
+/// Packed arrays declared in a task: a part-select wholly below element 0
+/// stored to bit 0, and a base at the end of 64 bits read a narrower value.
+#[test]
+fn a_local_packed_array_drops_elements_outside() {
+    check(
+        "local_packed",
+        "reg signed [63:0] i; reg [69:0] j; reg [23:0] st; reg [3:0] rd; reg b;
+         task automatic t(input signed [63:0] k, input [69:0] n, output [23:0] s, output [3:0] r, output o);
+           reg [5:0][3:0] l; reg [1:4][2:0][4:0] g; reg [0:7] v[0:1]; begin
+             l = 0; l[k -: 2] = 8'hff; s = l; g = '1; r = {2'b00, g[3][1][k +: 2]};
+             v[0] = 8'hff; v[1] = 8'hff; o = v[1][n]; end endtask
+         always @(posedge clk) t(i, j, st, rd, b);",
+        r#"u.i = -3; u.j = 0; TICK $display("R:%h %b %b", u.st, u.rd, u.b);
+           u.i = 64'h7fff_ffff_ffff_ffff; u.j = {1'b1, 69'd3}; TICK
+           $display("R:%h %b %b", u.st, u.rd, u.b);
+           u.i = 1; u.j = 7; TICK $display("R:%h %b %b", u.st, u.rd, u.b);"#,
+        &["000000 00xx 1", "000000 00xx x", "0000ff 0011 1"],
+    );
+}
+
+/// Members of packed structs: an unknown index of a packed array reads x in
+/// every bit of the element, where a struct held in an array gave one x bit
+/// and zeros above it; an ascending member takes the right bits of a value
+/// that is stored partly outside it.
+#[test]
+fn a_struct_member_select_keeps_every_bit() {
+    check(
+        "struct_member",
+        "typedef struct packed { logic [2:0] a; logic [3:0][7:0] p; logic [1:4][4:0] g;
+           logic [0:23] f; logic z; } st;
+         logic [3:0] i; st s, m [0:1]; reg [7:0] r, u; reg [4:0] q; wire [7:0] w = m[1].p[i];
+         always @(posedge clk) begin r = m[1].p[i]; u = s.p[i]; q <= m[1].g[i];
+           s.f = 0; s.f[i + 5'd20 +: 3] = 3'b110; end",
+        r#"u.m[0] = '1; u.m[1] = '1; u.s = '1;
+           u.i = 'x; TICK $display("R:%b %b %b %b %h", u.r, u.u, u.w, u.q, u.s.f);
+           u.i = 2; TICK $display("R:%b %b %b %b %h", u.r, u.u, u.w, u.q, u.s.f);
+           u.i = 9; TICK $display("R:%b %b %b %b %h", u.r, u.u, u.w, u.q, u.s.f);"#,
+        &[
+            "xxxxxxxx xxxxxxxx xxxxxxxx xxxxx 000000",
+            "11111111 11111111 11111111 11111 000003",
+            "xxxxxxxx xxxxxxxx xxxxxxxx xxxxx 000000",
+        ],
+    );
+}
+
+/// A part-select base no vector can reach, on a member of a struct held in an
+/// array: every bit reads x at the width of the select, and a store is lost.
+#[test]
+fn a_far_base_on_a_struct_member_selects_nothing() {
+    check(
+        "struct_member_far",
+        "typedef struct packed { logic [3:0][7:0] p; logic [1:4][4:0] g; logic [0:23] f; } st;
+         logic signed [63:0] i; st m [0:1]; reg [23:0] r; wire [15:0] w = m[1].p[i -: 2];
+         wire [9:0] v = m[1].g[i +: 2]; wire [2:0] b = m[1].f[i +: 3];
+         always @(posedge clk) begin r = m[1].p[i -: 3]; m[1].f[i +: 3] = 3'b000; end",
+        r#"u.m[0] = '1; u.m[1] = '1;
+           u.i = 64'h7fff_ffff_ffff_fffd; TICK
+           $display("R:%b %b %b %b %h", u.r, u.w, u.v, u.b, u.m[1].f);
+           u.i = 64'h8000_0000_0000_0001; TICK
+           $display("R:%b %b %b %b %h", u.r, u.w, u.v, u.b, u.m[1].f);
+           u.i = 2; TICK $display("R:%b %b %b %b %h", u.r, u.w, u.v, u.b, u.m[1].f);"#,
+        &[
+            "xxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxx xxxxxxxxxx xxx ffffff",
+            "xxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxx xxxxxxxxxx xxx ffffff",
+            "111111111111111111111111 1111111111111111 1111111111 000 c7ffff",
+        ],
+    );
+}

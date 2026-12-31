@@ -2727,7 +2727,8 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     let idx = self.compile_expr(left, 0)?;
                     // Room for the scaling by an element's width below.
-                    let exact = elem_dim.is_none() && self.part_index_wraps(left);
+                    let exact = elem_dim.is_none()
+                        && self.part_index_wraps(left, elem.map_or(1, |(_, ew)| ew));
                     let idx = match elem_dim {
                         _ if exact => self.exact_index(left, idx, 26),
                         Some(d) => self.emit_label_slot(d, left, idx),

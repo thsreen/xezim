@@ -3985,14 +3985,13 @@ impl Simulator {
                         if self.is_associative_array(&src) {
                             return self.coll_elem_read(&src, &src, iv, ctx_width);
                         }
-                        if let Some(i) = iv.to_index() {
-                            if i >= 0 && (i as u64) < self.get_queue_size(&src) {
-                                if let Some(v) =
-                                    self.get_signal_value_by_name(&format!("{}[{}]", src, i))
-                                {
-                                    return v;
-                                }
-                            }
+                        if let Some(i) = iv.to_index()
+                            && i >= 0
+                            && (i as u64) < self.get_queue_size(&src)
+                            && let Some(v) =
+                                self.get_signal_value_by_name(&format!("{}[{}]", src, i))
+                        {
+                            return v;
                         }
                         // §7.4.6: out of range or x/z reads the element default.
                         return Value::new(32);
@@ -4342,19 +4341,19 @@ impl Simulator {
                     if let Some((elem_w, l, r)) = shape {
                         // Evaluate the call ONCE, then the index.
                         let base_val = self.eval_expr(expr);
-                        if let Some(idx) = self.eval_expr(index).to_index() {
-                            if idx >= l.min(r) && idx <= l.max(r) {
-                                let slot = if l >= r {
-                                    (l - idx) as u32
-                                } else {
-                                    (idx - l) as u32
-                                };
-                                let n = ((l - r).unsigned_abs() + 1) as u32;
-                                let off = (n - 1 - slot) * elem_w;
-                                if off + elem_w <= base_val.width {
-                                    return base_val
-                                        .range_select((off + elem_w - 1) as usize, off as usize);
-                                }
+                        if let Some(idx) = self.eval_expr(index).to_index()
+                            && idx >= l.min(r) && idx <= l.max(r)
+                        {
+                            let slot = if l >= r {
+                                (l - idx) as u32
+                            } else {
+                                (idx - l) as u32
+                            };
+                            let n = ((l - r).unsigned_abs() + 1) as u32;
+                            let off = (n - 1 - slot) * elem_w;
+                            if off + elem_w <= base_val.width {
+                                return base_val
+                                    .range_select((off + elem_w - 1) as usize, off as usize);
                             }
                         }
                     }

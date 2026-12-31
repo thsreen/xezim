@@ -592,7 +592,7 @@ impl Simulator {
         let idx: Vec<Value> = idx_exprs.iter().map(|ie| self.eval_expr(ie)).collect();
         let mut sfx = String::new();
         for v in &idx[..udims.len()] {
-            sfx.push_str(&format!("[{}]", v.to_i64()?));
+            sfx.push_str(&format!("[{}]", v.to_index()?));
         }
         let elem = self.class_elem_load(h, prop, &sfx)?;
         let store = ClassPackedStore::ElemSuffix(sfx);
@@ -651,7 +651,7 @@ impl Simulator {
                 if v.has_xz() || v.is_real {
                     return Some(false); // §11.5.1: x/z index selects nothing
                 }
-                let k = v.to_i64()?;
+                let k = v.to_index().unwrap_or(i64::MIN);
                 if k < lo_b || k > hi_b {
                     return Some(false); // out-of-range select: no write
                 }
@@ -660,7 +660,7 @@ impl Simulator {
             (_, Some((kind, left, right))) => {
                 let l = self.eval_expr(left);
                 let r = self.eval_expr(right);
-                let (a, b) = match (l.to_i64(), r.to_i64()) {
+                let (a, b) = match (select_bound(&l), select_bound(&r)) {
                     (Some(a), Some(b)) if !l.has_xz() && !r.has_xz() => match kind {
                         RangeKind::Constant => (a, b),
                         RangeKind::IndexedUp => (a, a + b - 1),
@@ -729,7 +729,7 @@ impl Simulator {
         let r = self.eval_expr(right);
         let count = (dl - dr).unsigned_abs() + 1;
         let ew = Self::packed_chain_width(base_v.width as u64, &dims, idx.len() + 1);
-        let (first, last) = match (l.to_i64(), r.to_i64()) {
+        let (first, last) = match (select_bound(&l), select_bound(&r)) {
             (Some(a), Some(b)) if !l.has_xz() && !r.has_xz() => match kind {
                 crate::ast::expr::RangeKind::Constant => (a, b),
                 crate::ast::expr::RangeKind::IndexedUp => (a, a + b - 1),
@@ -1333,7 +1333,7 @@ impl Simulator {
     ) -> (u32, Option<(u64, u64, u64)>) {
         fn int(sim: &mut Simulator, e: &Expression) -> Option<i64> {
             let v = sim.eval_expr(e);
-            v.to_i64().filter(|_| !v.has_xz() && !v.is_real)
+            select_bound(&v).filter(|_| !v.is_real)
         }
         let mut lsb = 0u64;
         // Every index is evaluated, in order, even past an invalid one.
@@ -2939,8 +2939,8 @@ impl Simulator {
                     return None;
                 }
                 let stride = access.width / count;
-                let a = self.eval_expr(left).to_index();
-                let b = self.eval_expr(right).to_index();
+                let a = select_bound(&self.eval_expr(left));
+                let b = select_bound(&self.eval_expr(right));
                 let invalid_range_width = || -> Option<u32> {
                     let elems = match kind {
                         RangeKind::Constant => {
@@ -3769,8 +3769,8 @@ impl Simulator {
             .first()
             .copied()
             .unwrap_or((access.width as i64 - 1, 0));
-        let a = self.eval_expr(left).to_index()?;
-        let b = self.eval_expr(right).to_index()?;
+        let a = select_bound(&self.eval_expr(left))?;
+        let b = select_bound(&self.eval_expr(right))?;
         let (l, r) = match kind {
             RangeKind::Constant => (a, b),
             RangeKind::IndexedUp if b > 0 => {

@@ -4086,8 +4086,8 @@ impl Simulator {
                     }
                     steps.push(MemberSel::Range {
                         kind: *kind,
-                        l: lv.to_i64()?,
-                        r: rv.to_i64()?,
+                        l: select_bound(&lv)?,
+                        r: select_bound(&rv)?,
                     });
                 }
             }

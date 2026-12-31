@@ -2450,7 +2450,7 @@ impl Simulator {
         if iv.has_xz() {
             return None;
         }
-        let leaf = Self::name_with_index(&bflat, iv.to_i64()?);
+        let leaf = Self::name_with_index(&bflat, iv.to_index()?);
         let exists = |sim: &Self, n: &str| {
             sim.signal_name_to_id.contains_key(n) || sim.sig_contains_key(n)
         };
@@ -4243,7 +4243,7 @@ impl Simulator {
                 if queue_rows {
                     self.dollar_bound.pop();
                 }
-                let i = i.to_i64()?;
+                let i = i.to_index()?;
                 Some((
                     format!("{}[{}]", name, i),
                     self.nd_ordered_suffixes(&name, &rest, 1),
@@ -4810,12 +4810,16 @@ impl Simulator {
                 return Box::new(x.clone());
             }
             let v = sim.eval_expr(x);
-            let Some(n) = v.to_i64().filter(|_| !v.has_xz()) else {
+            if v.has_xz() {
                 *bad = true;
                 return Box::new(Expression::new(
                     ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('x'))),
                     x.span,
                 ));
+            }
+            // An index that no label can match keeps its own width and value.
+            let Some(n) = v.to_index() else {
+                return Box::new(Self::literal_of(&v, x.span));
             };
             Box::new(Expression::new(
                 ExprKind::Number(Box::new(NumberLiteral::Integer {

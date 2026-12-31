@@ -171,7 +171,7 @@ impl Simulator {
     ) -> Option<Vec<i64>> {
         let konst = |sim: &mut Self, e: &Expression| -> Option<i64> {
             let v = sim.eval_expr(e);
-            if v.has_xz() { None } else { v.to_i64() }
+            if v.has_xz() { None } else { select_bound(&v) }
         };
         let (lo, hi, rev) = match kind {
             RangeKind::Constant => {
@@ -1104,7 +1104,7 @@ impl Simulator {
         let desc = dl >= dr;
         let konst = |sim: &mut Self, ex: &Expression| -> Option<i64> {
             let v = sim.eval_expr(ex);
-            if v.has_xz() { None } else { v.to_i64() }
+            if v.has_xz() { None } else { select_bound(&v) }
         };
         Some(match kind {
             RangeKind::Constant => (konst(self, left)?, konst(self, right)?),

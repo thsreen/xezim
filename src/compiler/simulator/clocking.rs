@@ -197,8 +197,8 @@ impl Simulator {
     pub(super) fn drive_select_bits(&mut self, lhs: &Expression) -> Option<(usize, u32, u32, bool)> {
         let (base, a, b) = match &lhs.kind {
             ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right, kind) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right, &bx_range_select.kind);
-                let l = self.eval_expr(left).to_i64()?;
-                let r = self.eval_expr(right).to_i64()?;
+                let l = select_bound(&self.eval_expr(left))?;
+                let r = select_bound(&self.eval_expr(right))?;
                 match kind {
                     RangeKind::Constant => (expr, l, r),
                     RangeKind::IndexedUp if r > 0 => (expr, l, l + r - 1),
@@ -207,7 +207,7 @@ impl Simulator {
                 }
             }
             ExprKind::Index { expr, index } => {
-                let i = self.eval_expr(index).to_i64()?;
+                let i = select_bound(&self.eval_expr(index))?;
                 (expr, i, i)
             }
             _ => return None,
@@ -1687,7 +1687,7 @@ impl Simulator {
         for part in &target.path {
             let mut segment = part.name.name.clone();
             for select in &part.selects {
-                let Some(index) = self.eval_expr(select).to_i64() else {
+                let Some(index) = self.eval_expr(select).to_index() else {
                     return false;
                 };
                 segment.push_str(&format!("[{index}]"));
@@ -1779,7 +1779,7 @@ impl Simulator {
         for part in &target.path {
             let mut segment = part.name.name.clone();
             for select in &part.selects {
-                let index = self.eval_expr(select).to_i64()?;
+                let index = self.eval_expr(select).to_index()?;
                 segment.push_str(&format!("[{index}]"));
             }
             segments.push(segment);

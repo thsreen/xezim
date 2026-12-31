@@ -1189,9 +1189,13 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Whether a part-select read based at the run-time index `e` needs
     /// `exact_index`: 32-bit arithmetic is exact for a narrower index and for
-    /// a signed one of 32 bits, whose bounds are read back as signed.
-    pub(super) fn part_index_wraps(&mut self, e: &Expression) -> bool {
+    /// a signed one of 32 bits, whose bounds are read back as signed. The
+    /// index of elements of `ew` bits is also scaled by that width.
+    pub(super) fn part_index_wraps(&mut self, e: &Expression, ew: u32) -> bool {
         let w = self.lrm_self_width(e);
+        if ew > 1 {
+            return w.saturating_add(ew.ilog2()) > 28;
+        }
         w > 32 || (w >= 31 && self.expr_signedness(e) != Some(true))
     }
 

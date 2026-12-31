@@ -4623,8 +4623,9 @@ impl Simulator {
         // folded into a decimal literal — the associative key would change.
         // Same for wide (>64-bit) keys, which are string-keyed in disguise
         // (`pool#(string,…)`). Those indices keep their expression; §10.4.2
-        // staleness only bites loop/temp variables, which are integral.
-        let freezable = |sim: &mut Self, idx: &Expression| -> Option<Expression> {
+        // staleness only bites loop/temp variables, which are integral. A
+        // wide index of anything else (`key` unset) is frozen too.
+        let freezable = |sim: &mut Self, idx: &Expression, key: bool| -> Option<Expression> {
             match &idx.kind {
                 ExprKind::StringLiteral(_) | ExprKind::Dollar => return None,
                 ExprKind::Ident(h) => {
@@ -4636,7 +4637,7 @@ impl Simulator {
                 _ => {}
             }
             let v = sim.eval_expr(idx);
-            if v.is_real || v.width > 64 {
+            if v.is_real || (key && v.width > 64) {
                 return None;
             }
             // §10.4.2 + §11.5.1: an x/z bound evaluated in the NBA schedule
@@ -4646,7 +4647,11 @@ impl Simulator {
             if v.has_xz() {
                 return Some(xz_lit(idx.span));
             }
-            v.to_i64().map(|n| lit(n, idx.span))
+            // An index that no label can match keeps its own width and value.
+            Some(match v.to_index() {
+                Some(n) => lit(n, idx.span),
+                None => Self::literal_of(&v, idx.span),
+            })
         };
         match &e.kind {
             ExprKind::Index { expr, index } => {
@@ -4676,7 +4681,10 @@ impl Simulator {
                 let frozen_idx = if Self::expr_contains_dollar(index) && qbound.is_none() {
                     None
                 } else {
-                    freezable(self, index)
+                    let key = self
+                        .expr_assoc_name(expr)
+                        .is_some_and(|n| self.is_associative_array(&n));
+                    freezable(self, index, key)
                 };
                 if qbound.is_some() {
                     self.dollar_bound.pop();
@@ -4694,12 +4702,12 @@ impl Simulator {
                 let frozen_left = if Self::expr_contains_dollar(left) {
                     None
                 } else {
-                    freezable(self, left)
+                    freezable(self, left, false)
                 };
                 let frozen_right = if Self::expr_contains_dollar(right) {
                     None
                 } else {
-                    freezable(self, right)
+                    freezable(self, right, false)
                 };
                 Expression::new(
                     ExprKind::RangeSelect(Box::new(RangeSelectData {
@@ -4752,7 +4760,7 @@ impl Simulator {
                         seg.selects = seg
                             .selects
                             .iter()
-                            .map(|s| freezable(self, s).unwrap_or_else(|| s.clone()))
+                            .map(|s| freezable(self, s, true).unwrap_or_else(|| s.clone()))
                             .collect();
                     }
                     Expression::new(ExprKind::Ident(Box::new(*nh)), e.span)
@@ -4982,7 +4990,7 @@ impl Simulator {
                         if let Some(b) = db {
                             self.dollar_bound.push(b);
                         }
-                        let idx = self.eval_expr(index).to_i64();
+                        let idx = self.eval_expr(index).to_index();
                         if db.is_some() {
                             self.dollar_bound.pop();
                         }
@@ -5257,7 +5265,7 @@ impl Simulator {
         if selected.has_xz() && !selected.is_real {
             return true;
         }
-        let Some(label) = selected.to_i64() else {
+        let Some(label) = selected.to_index() else {
             return true;
         };
         let elem_width = self

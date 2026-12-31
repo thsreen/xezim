@@ -1710,7 +1710,7 @@ impl Simulator {
                     let mut bad_mid = false;
                     for (t, ix) in chain_mids.iter().enumerate() {
                         let v = self.eval_expr(ix);
-                        let Some(lab) = v.to_i64().filter(|_| !v.has_xz()) else {
+                        let Some(lab) = v.to_index() else {
                             bad_mid = true;
                             break;
                         };
@@ -2307,22 +2307,52 @@ impl Simulator {
                     }
                     return changed;
                 }
-                // §11.5.1: fit the RHS to the full select before clipping.
-                // A negative starting bit drops the corresponding low bits.
-                let fitted;
-                let val = if !matches!(kind, RangeKind::Constant)
-                    && (matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() > 1)
-                        || matches!(&expr.kind, ExprKind::MemberAccess(_)))
+                // §7.4.1: an ASCENDING packed-struct member (`bit [0:15] b`)
+                // mirrors its labels: `s.b[14:15]` is the LOW two bits. Both
+                // ends are mapped before either is clipped.
+                if physical.is_none()
+                    && let ExprKind::Ident(h) = &expr.kind
+                    && let [root, member] = h.path.as_slice()
+                    && self
+                        .module
+                        .packed_struct_fields
+                        .get(&root.name.name)
+                        .is_some_and(|fs| fs.iter().any(|(m, _, _)| m == &member.name.name))
+                    && let Some(w) = self.struct_member_ascending(&root.name.name, &member.name.name)
                 {
-                    if msb_i < 0 { return false; }
-                    let width = u32::try_from(ri).unwrap_or(0);
-                    if width == 0 || width > crate::compiler::elaborate::max_packed_width() { return false; }
+                    let top = i64::from(w) - 1;
+                    (src_base, msb_i) = (top - msb_i, top - src_base);
+                    msb = msb_i.max(0) as usize;
+                    lsb = src_base.max(0) as usize;
+                }
+                // §11.5.1: a select wholly below bit 0 stores nothing.
+                if msb_i < 0 {
+                    return false;
+                }
+                // §11.5.1: fit the RHS to all the bits of the select, elements
+                // included, then drop those below the first bit stored, so
+                // the stores below take `val` from its bit 0. A select of an
+                // indexed base places its bits by `src_base` itself.
+                let fitted;
+                let val = if matches!(&expr.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
+                    let width = u32::try_from(msb_i - src_base + 1).unwrap_or(0);
+                    if width == 0 || width > crate::compiler::elaborate::max_packed_width() {
+                        return false;
+                    }
+                    let skip = usize::try_from(lsb as i64 - src_base).unwrap_or(0);
+                    if skip >= width as usize {
+                        return false;
+                    }
                     let full = val.resize_for_assign(width);
-                    fitted = if src_base < 0 {
-                        full.range_select(width as usize - 1, src_base.unsigned_abs() as usize)
-                    } else { full };
+                    fitted = if skip > 0 {
+                        full.range_select(width as usize - 1, skip)
+                    } else {
+                        full
+                    };
                     &fitted
-                } else { val };
+                } else {
+                    val
+                };
                 // Fall-through for LHS range-select on storage NOT backed by
                 // signal_table — local-stack vars (`logic [3:0] r; r[3:0] = ...`
                 // inside an initial/task), this.<prop> instance fields, and
@@ -2347,18 +2377,6 @@ impl Simulator {
                                     .map(|&(_, o, w)| (o, w))
                             })
                         {
-                                // §7.4.1: an ASCENDING member dim mirrors the
-                                // bit labels (`bit [0:15] b; b[14:15]` = the
-                                // LOW two bits).
-                                let (lsb, msb) =
-                                    if let Some(mw) = self.struct_member_ascending(&root, &fname) {
-                                        let mw = mw as usize;
-                                        let m2 = (mw - 1).saturating_sub(lsb);
-                                        let l2 = (mw - 1).saturating_sub(msb.min(mw - 1));
-                                        (l2, m2)
-                                    } else {
-                                        (lsb, msb)
-                                    };
                                 if let Some(&id) = self.signal_name_to_id.get(root.as_str()) {
                                     let total_w = self.signal_widths[id] as usize;
                                     let lo = (field_off as usize) + lsb;
@@ -2474,19 +2492,6 @@ impl Simulator {
                                     (top.saturating_sub(lsb), top.saturating_sub(msb))
                                 }
                                 _ => (msb, lsb),
-                            };
-                            // §11.5.1: elements below bit 0 are dropped with
-                            // the value bits they would have taken.
-                            let shifted;
-                            let val = if physical.is_some() && src_base < 0 {
-                                if msb_i < 0 {
-                                    return false;
-                                }
-                                shifted =
-                                    val.shift_right(&Value::from_u64(src_base.unsigned_abs(), 32));
-                                &shifted
-                            } else {
-                                val
                             };
                             let two_state = self.class_prop_two_state(handle, &fname);
                             let coerced;

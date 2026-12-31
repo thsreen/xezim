@@ -264,7 +264,7 @@ Insn::RangeSelect(b_range_select) => {
     // even when the base is unknown).
     let (av, bv) = (&$r[*l as usize], &$r[*r as usize]);
     let (Some(a), Some(b)) = (select_index(av), select_index(bv)) else {
-                $r[*d as usize] = Value::new(lost_select_width(av, bv));
+                $r[*d as usize] = Value::new(lost_select_width(b_range_select.width, av, bv));
         $p += 1;
         continue;
     };
@@ -4224,7 +4224,8 @@ impl Simulator {
                     // §11.5.1: an x/z bound selects nothing (see the twin site).
                     let (av, bv) = (&self.vm_regs[*l as usize], &self.vm_regs[*r as usize]);
                     let (Some(a), Some(b)) = (select_index(av), select_index(bv)) else {
-                                                self.vm_regs[*d as usize] = Value::new(lost_select_width(av, bv));
+                        self.vm_regs[*d as usize] =
+                            Value::new(lost_select_width(b_range_select1.width, av, bv));
                         pc += 1;
                         continue;
                     };

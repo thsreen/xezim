@@ -101,7 +101,7 @@ impl Simulator {
     ) -> Option<(u32, u32, u32, u32)> {
         let mut known = |e: &Expression| {
             let v = self.eval_expr(e);
-            if v.has_xz() { None } else { v.to_i64() }
+            select_bound(&v)
         };
         let mut steps = Vec::with_capacity(selects.len());
         let (mut skip, mut value_width) = (0, None);

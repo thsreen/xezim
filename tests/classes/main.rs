@@ -627,6 +627,7 @@ mod randomize_type_param_576;
 mod nested_dyn_members;
 mod randomize_fill_literal;
 mod randomize_nested_dyn_scope;
+mod packed_member_part_select_store;
 mod shadowed_member_same_named_formal;
 mod member_multidim_copy;
 #[path = "packed_struct_pattern_class_vif_dest_587.rs"]

@@ -1615,10 +1615,7 @@ impl Simulator {
     /// an index selects nothing (§11.5.1), where `to_i64` reads it as 0.
     fn force_index(&mut self, e: &Expression) -> Option<i64> {
         let v = self.eval_expr(e);
-        if v.has_xz() {
-            return None;
-        }
-        v.to_i64()
+        select_bound(&v)
     }
 
     /// §10.6.2, §23.3.3: a whole net that a collapsed port connection shares

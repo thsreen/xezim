@@ -241,10 +241,15 @@ pub(super) fn select_index(v: &Value) -> Option<i64> {
     (i.unsigned_abs() < 1 << 62).then_some(i)
 }
 
-/// The width of a select whose bounds are unknown or past every vector, from
-/// their low 32 bits: the bounds of `v[i +: 3]` differ by 2 whatever `i` is.
+/// The width of a select whose bounds are unknown or past every vector: the
+/// `width` it was compiled with if not 0, else from the bounds' low 32 bits
+/// (those of `v[i +: 3]` differ by 2 whatever `i` is). An unknown bound that
+/// was computed has no such bits left: every one of them is x.
 #[cold]
-pub(super) fn lost_select_width(a: &Value, b: &Value) -> u32 {
+pub(super) fn lost_select_width(width: u32, a: &Value, b: &Value) -> u32 {
+    if width != 0 {
+        return width;
+    }
     let low = |v: &Value| v.to_u64().unwrap_or(0) as i32;
     low(a).wrapping_sub(low(b)).unsigned_abs() + 1
 }
