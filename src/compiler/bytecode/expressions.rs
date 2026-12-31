@@ -1144,10 +1144,20 @@ impl<'a> BytecodeCompiler<'a> {
                         || (!is_shift
                             && !matches!(op, BinaryOp::Power)
                             && self.expr_signedness(right) == Some(false)));
-                let sub_ctx = if joint_unsigned
-                    && !is_self_determined
+                // §11.4.3, §11.6.1: a sum is x when any bit of an operand is,
+                // also one above the target. A shift moves an x up there:
+                // `q[3:0] <= r + (s << 4)` with a 1-bit `s` and a 32-bit `r`
+                // shifts at 32 bits. Take the whole expression width then; the
+                // low bits alone lost the x.
+                let shift_operand = !is_self_determined
                     && !is_shift
                     && !matches!(op, BinaryOp::Power)
+                    && (has_context_shift(left) || has_context_shift(right));
+                let sub_ctx = if shift_operand
+                    || joint_unsigned
+                        && !is_self_determined
+                        && !is_shift
+                        && !matches!(op, BinaryOp::Power)
                 {
                     sub_ctx
                         .max(self.lrm_self_width(left))
@@ -1240,9 +1250,10 @@ impl<'a> BytecodeCompiler<'a> {
                     // pattern the shift arms use (`opw = ctx_width.max(lw)`);
                     // a self width of 0 (unknown) keeps the historical
                     // `ctx_width` resize.
+                    let ctx = if shift_operand { sub_ctx } else { ctx_width };
                     let (lctx, rctx) = (
-                        ctx_width.max(self.lrm_self_width(left)),
-                        ctx_width.max(self.lrm_self_width(right)),
+                        ctx.max(self.lrm_self_width(left)),
+                        ctx.max(self.lrm_self_width(right)),
                     );
                     self.emit(Insn::Resize(l, lctx));
                     self.emit(Insn::Resize(r, rctx));
