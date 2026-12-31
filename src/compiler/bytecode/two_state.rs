@@ -5866,6 +5866,9 @@ pub fn lower_two_state(
                     gate!("signed widening (cmpbranch)");
                 }
                 def!(rw, *tmp, 1);
+                // `===` is `==` on values without x or z only (IEEE 1800-2023
+                // §11.4.5), so the block stays off the x-plane executor.
+                has_case_eq |= matches!(kind, CmpKind::CaseEq);
                 let (d, a, b) = (*tmp as u16, *a as u16, *b as u16);
                 if both_sg && !matches!(kind, CmpKind::Eq | CmpKind::CaseEq | CmpKind::Neq) {
                     let k = match kind {

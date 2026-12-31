@@ -164,11 +164,15 @@ endmodule
 /// place; on the general one powered runs were about twice as slow.
 #[test]
 fn the_two_state_executor_never_runs_with_upf() {
-    for end in ["on", "off", "up"] {
+    let runs = ["on", "off", "up"].map(|end| {
         let run = on_off_on(&format!("ts_{end}"), end, "1");
         assert_eq!(run.count("two_state_evals"), 0, "{end}");
-        assert!(run.count("x_plane_runs") > 200, "{end}");
-    }
+        run.count("x_plane_runs")
+    });
+    // The powered logic stays on the fast executor beside an off domain.
+    assert!(runs[0] > 200, "{runs:?}");
+    assert!(runs[1] > runs[0] + 200, "{runs:?}");
+    assert!(runs[2] > runs[1] + 200, "{runs:?}");
 }
 
 /// The values are those of the general four-state executor.
@@ -195,4 +199,62 @@ fn the_x_plane_executor_does_not_change_a_value() {
         "{walk:04x}: {}",
         both.out
     );
+}
+
+/// `===` in an `if` was run as `==` by the x-plane executor, so x never
+/// matched x (IEEE 1800-2023 §11.4.5), and `>>>` made every bit x when only
+/// the vacated ones take an unknown sign bit (§11.4.10). Runs without UPF had
+/// both, too.
+#[test]
+fn the_x_plane_executor_compares_x_and_shifts_an_unknown_sign() {
+    let source = r#"
+module blk(input clk, input [7:0] d); reg [7:0] a = 0; always @(posedge clk) a <= d; endmodule
+module dut(input clk, input [7:0] a, b, input signed [7:0] c, input [2:0] n,
+           output reg [7:0] q, output [7:0] s, output sb);
+  blk u_d(.clk(clk), .d(a));
+  always @(posedge clk) if (a === b) q <= a & 8'h0f; else q <= ~a;
+  assign s = c >>> (n & 3'd7), sb = c >>> (n & 3'd7);
+endmodule
+module tb; import UPF::*; reg p; reg clk = 0; reg [7:0] a = 3, b = 4, c = 8'h84; reg [2:0] n = 2;
+  wire [7:0] q, s; wire sb;
+  dut u(clk, a, b, c, n, q, s, sb); always #5 clk = ~clk;
+  initial begin
+    p = supply_on("/tb/u/VDD", 1.0); p = supply_on("/tb/u/VSS", 0.0);
+    #20 $display("R:%b %b %b", q, s, sb);
+    a = 'x; b = 'x; c = 8'bz0000110; #10 $display("R:%b %b %b", q, s, sb);
+    a = 8'b1x; b = 8'b10; c = 8'bx01z0110; n = 4; #10 $display("R:%b %b %b", q, s, sb);
+    c = 'z; n = 7; #10 $display("R:%b %b %b", q, s, sb);
+    n = 3'b0x1; #10 $display("R:%b %b %b", q, s, sb);
+    $finish;
+  end
+endmodule
+"#;
+    for upf in [true, false] {
+        // Without UPF there is no package to import and nothing to supply.
+        let source = if upf {
+            source.to_owned()
+        } else {
+            source
+                .replace("import UPF::*; reg p;", "")
+                .replace("p = supply_on(\"/tb/u/VDD\", 1.0);", "")
+                .replace("p = supply_on(\"/tb/u/VSS\", 0.0);", "")
+        };
+        for executor in ["1", "0"] {
+            let name = format!("tsx_ops_{upf}_{executor}");
+            let case = Case::new(&name, &source).env("XEZIM_TS_X", executor);
+            let run = if upf { case.upf(ONE_DOMAIN) } else { case }.run();
+            assert!(run.ok, "{}{}", run.out, run.err);
+            assert_eq!(
+                run.results(),
+                [
+                    "11111100 11100001 1",
+                    "0000xxxx zzz00001 1",
+                    "1111110x xxxxx01z z",
+                    "1111110x zzzzzzzz z",
+                    "1111110x xxxxxxxx x"
+                ],
+                "{name}"
+            );
+        }
+    }
 }
