@@ -20,6 +20,10 @@ module tb;
     ok = std::randomize(ld) with { ld.size() == 2; foreach (ld[i]) ld[i].size() == 2 - i; foreach (ld[i, j]) ld[i][j] inside {[1:3]}; };
     chk(ok && ld.size() == 2 && ld[0].size() == 2 && ld[1].size() == 1, $sformatf("local dyn rows %p", ld));
     foreach (ld[i, j]) chk(ld[i][j] inside {[1:3]}, "local dyn row element");
+    // Rows of different sizes, with values that depend on both indices.
+    ok = std::randomize(ld) with { ld.size() == 3; foreach (ld[i]) ld[i].size() == 3 - i; foreach (ld[i, j]) ld[i][j] == 10 * i + j; };
+    chk(ok && ld.size() == 3 && ld[0].size() == 3 && ld[2].size() == 1, $sformatf("uneven rows %p", ld));
+    foreach (ld[i, j]) chk(ld[i][j] == 10 * i + j, "uneven row element");
   endtask
   initial begin
     bit ok;

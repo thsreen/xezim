@@ -636,9 +636,24 @@ impl Simulator {
                                     e2.binds.push((n.clone(), Self::signed_loop_val(i)));
                                 }
                             }
-                            match self.csp_item(csp, body, &e2)? {
-                                Node::True => {}
-                                n => out.push(n),
+                            // §7.4.5, §12.7.3: dynamic rows have sizes of
+                            // their own, and the bounds are those of the
+                            // longest; a shorter row has no such element.
+                            let cell: Vec<i64> = consts.iter().chain(&idx).copied().collect();
+                            let missing = cell.len() == ndyn
+                                && cell.split_last().is_some_and(|(last, row)| {
+                                    let row = row.iter().fold(base.clone(), |n, i| {
+                                        format!("{n}[{i}]")
+                                    });
+                                    csp.arrays
+                                        .get(&row)
+                                        .is_some_and(|r| r.elems.iter().all(|e| e.0 != *last))
+                                });
+                            if !missing {
+                                match self.csp_item(csp, body, &e2)? {
+                                    Node::True => {}
+                                    n => out.push(n),
+                                }
                             }
                             let mut k = loops.len();
                             loop {
