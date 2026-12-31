@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A constant expression that is x and is made signed
+  (`q <= $signed(!8'hzz)`) extends as x to a wider target (§10.7, §11.8.3).
+  The upper bits read 0.
+- **Correctness** — A sum, difference or product with a shifted operand is x
+  when the shift moves an x above the target's width (`q[3:0] <= r + (s << 4)`,
+  §11.4.3, §11.6.1). That x was cut off before the addition.
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.
