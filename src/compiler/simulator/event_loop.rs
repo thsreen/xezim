@@ -4345,6 +4345,7 @@ impl Simulator {
             + self.prof_ts_bail_forced
             + self.prof_ts_bail_xread
             + self.prof_ts_bail_abort
+            + self.prof_tsx_evals
             > 0
         {
             chatter!(

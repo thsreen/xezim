@@ -159,25 +159,21 @@ endmodule
     run
 }
 
-/// The two-state executor holds no x: it stays off while a domain is off, for
-/// the whole design. With every domain on it runs as without UPF, which made
-/// powered runs about twice as slow when it did not.
+/// The two-state executor holds no x: with UPF it never runs, on or off,
+/// whatever the environment says. The one that keeps the x bits takes its
+/// place; on the general one powered runs were about twice as slow.
 #[test]
-fn the_two_state_executor_is_off_only_while_a_domain_is_off() {
-    let evals = |end: &str| on_off_on(&format!("ts_{end}"), end, "1").count("two_state_evals");
-    let (on, off, up) = (evals("on"), evals("off"), evals("up"));
-    assert!(on > 200, "{on} in the powered part");
-    // A few runs finish the time step in which the supply goes off.
-    assert!(off <= on + 10, "{off} after power-down, {on} before");
-    assert!(up > off + 200, "{up} after power-up, {off} before");
-    let never = on_off_on("ts_never", "up", "0");
-    assert_eq!(never.count("two_state_evals"), 0);
+fn the_two_state_executor_never_runs_with_upf() {
+    for end in ["on", "off", "up"] {
+        let run = on_off_on(&format!("ts_{end}"), end, "1");
+        assert_eq!(run.count("two_state_evals"), 0, "{end}");
+        assert!(run.count("x_plane_runs") > 200, "{end}");
+    }
 }
 
-/// The executors take turns as the domain goes off and on, also in the
-/// middle of a process, and the values are those of the four-state one.
+/// The values are those of the general four-state executor.
 #[test]
-fn changing_executors_does_not_change_a_value() {
+fn the_x_plane_executor_does_not_change_a_value() {
     let both = on_off_on("ts_values_on", "up", "1");
     let four_state = on_off_on("ts_values_off", "up", "0");
     assert_eq!(both.results(), four_state.results());

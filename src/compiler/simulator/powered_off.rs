@@ -24,25 +24,30 @@ pub(super) fn has_power_intent(module: &ElaboratedModule) -> bool {
 }
 
 impl Simulator {
-    /// Whether a powered-off domain holds something at x (IEEE 1801-2024
-    /// §4.4), which keeps the two-state executor off for the whole design:
-    /// it holds no x, so it would start each block only to hand it to the
-    /// four-state VM. While every domain is powered it runs as it does in a
-    /// design without UPF. The answer is kept until an override changes.
+    /// Run a block's lowered stream in a run with UPF. The two-state executor
+    /// holds no x and has to notice each one in time; a powered-off domain is
+    /// all x (IEEE 1801-2024 §4.4), so with power intent it is never tried.
+    /// The x-plane executor keeps the x/z bits of every value next to its
+    /// value bits and runs the streams it carries (`tsx`). False, with
+    /// nothing changed, when the four-state VM has to run the block.
     #[inline]
-    pub(super) fn corruption_active(&mut self) -> bool {
-        if !self.upf_run {
+    pub(super) fn exec_with_x_planes(
+        &mut self,
+        insns: &[super::bytecode::TsInsn],
+        num_regs: u32,
+        tsx: bool,
+    ) -> bool {
+        if !(tsx && self.tsx_on) {
             return false;
         }
-        let now = (self.override_stmts, self.force_value_gen);
-        if now != self.corruption_seen {
-            self.corruption_seen = now;
-            self.corruption = self.packed.any_forced()
-                || self.forced_signals.iter().any(|(id, v)| {
-                    v.uniform_bit() == Some(LogicBit::X) && !self.partial_forces.contains_key(id)
-                });
+        let save_base = self.ts_save_list.len();
+        if self.exec_two_state_x(insns, num_regs) {
+            self.ts_save_list.truncate(save_base);
+            self.prof_tsx_evals += 1;
+            return true;
         }
-        self.corruption
+        self.ts_restore_saved(save_base);
+        false
     }
 
     /// Whether some edge block may be powered off. A run that counts

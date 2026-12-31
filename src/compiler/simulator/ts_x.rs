@@ -12,9 +12,10 @@
 //! known amount moves both planes, `if (x)` takes the else arm, a `case`
 //! selector with x takes the default arm, an x index reads all-x and
 //! writes nothing. Stores go through the x-plane store helpers the
-//! executors already have. It never aborts, so it is only entered after
-//! the two-state run bailed on an x read (and the stores that run made
-//! were restored), and only for streams the narrow banks can hold —
+//! executors already have. It is entered after the two-state run bailed on
+//! an x read (and the stores that run made were restored), or straight
+//! away in a run with UPF, which never tries the two-state one
+//! (`exec_with_x_planes`), and only for streams the narrow banks can hold —
 //! `TwoStateBlock::tsx` says which.
 use super::*;
 use crate::compiler::bytecode::TsInsn;

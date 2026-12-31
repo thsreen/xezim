@@ -775,9 +775,6 @@ impl Simulator {
             self.prof_ts_bail_warnx += 1;
             return false;
         }
-        if self.corruption_active() {
-            return false;
-        }
         // §9.3.1: a force only disqualifies a block that WRITES a forced
         // signal (the 4-state `write_sig!` drops such writes; the two-state
         // stores bypass that filter). Bailing on ANY active force made a
@@ -786,6 +783,9 @@ impl Simulator {
         if !self.forced_signals.is_empty() && self.ts_writes_forced(ts) {
             self.prof_ts_bail_forced += 1;
             return false;
+        }
+        if self.upf_run {
+            return self.exec_with_x_planes(&ts.insns, ts.num_regs, ts.tsx);
         }
         // The x/z check rides on the executor's own loads (every signal
         // read tests the xz plane it fetches alongside the value) instead
@@ -894,6 +894,7 @@ impl Simulator {
         num_regs: u32,
         kind: u8,
     ) -> bool {
+        debug_assert!(!self.upf_run, "two-state code in a run with UPF");
         match kind {
             4 => self.exec_two_state_wide::<8>(insns, num_regs),
             3 => self.exec_two_state_wide::<2>(insns, num_regs),
@@ -1526,6 +1527,7 @@ impl Simulator {
 
     #[inline(always)]
     fn exec_slice_transfer(&mut self, insns: &[super::bytecode::TsInsn]) -> bool {
+        debug_assert!(!self.upf_run, "two-state code in a run with UPF");
         use super::bytecode::TsInsn::*;
         let (value, unknown) = match insns[0] {
             LoadSig { sig, .. } => {
@@ -1695,6 +1697,7 @@ impl Simulator {
         eidx: usize,
         dep_edges: &mut [DepEdge],
     ) -> bool {
+        debug_assert!(!self.upf_run, "two-state code in a run with UPF");
         use super::bytecode::TsInsn::*;
         let (en_sig, dst_sig, dst_mask) = match (insns.first().unwrap(), insns.last().unwrap()) {
             (
@@ -2157,10 +2160,6 @@ impl Simulator {
             self.prof_ts_bail_warnx += 1;
             return false;
         }
-        if self.corruption_active() {
-            self.ts_ctl_set_masked(eidx, dep_edges, false);
-            return false;
-        }
         if !self.forced_signals.is_empty() {
             self.ts_ctl_set_masked(eidx, dep_edges, false);
             if let Some(TsSlot::Yes(ts)) = self.ts_comb.get(eidx) {
@@ -2177,6 +2176,11 @@ impl Simulator {
         };
         let save_base = self.ts_save_list.len();
         self.ts_cur_eidx = eidx as u32;
+        if self.upf_run {
+            self.ts_ctl_set_masked(eidx, dep_edges, false);
+            let tsx = self.ts_hdr_tsx.get(eidx).copied().unwrap_or(0) != 0;
+            return self.exec_with_x_planes(insns, h.num_regs as u32, tsx);
+        }
         let ok = match h.kind() {
             Self::TS_SLICE_TRANSFER => self.exec_slice_transfer(insns),
             Self::TS_AND_EQ => self.exec_and_eq_stream(insns, eidx, dep_edges),
@@ -2239,9 +2243,6 @@ impl Simulator {
             self.prof_ts_bail_warnx += 1;
             return self.exec_bytecode_interp(block_idx);
         }
-        if self.corruption_active() {
-            return self.exec_bytecode_interp(block_idx);
-        }
         if !self.forced_signals.is_empty() {
             if let Some(TsSlot::Yes(ts)) = self.ts_edge.get(block_idx) {
                 if self.ts_writes_forced(ts) {
@@ -2257,6 +2258,11 @@ impl Simulator {
         };
         let save_base = self.ts_save_list.len();
         self.ts_cur_eidx = u32::MAX;
+        if self.upf_run {
+            let tsx = self.ts_edge_hdr_tsx.get(block_idx).copied().unwrap_or(0) != 0;
+            return self.exec_with_x_planes(insns, h.num_regs as u32, tsx)
+                || self.exec_bytecode_interp(block_idx);
+        }
         let ok = self.exec_two_state_parts(insns, h.num_regs as u32, h.kind());
         if !ok {
             self.ts_restore_saved(save_base);
@@ -2461,6 +2467,7 @@ impl Simulator {
         insns: &[super::bytecode::TsInsn],
         num_regs: u32,
     ) -> bool {
+        debug_assert!(!self.upf_run, "two-state code in a run with UPF");
         let mut regs = Self::take_ts_registers(&mut self.ts_regs, num_regs as usize);
         let mut bank = Self::take_ts_registers(
             if N == 2 { &mut self.ts_wregs } else { &mut self.ts_wregs8 },
@@ -3741,6 +3748,7 @@ impl Simulator {
         insns: &[super::bytecode::TsInsn],
         num_regs: u32,
     ) -> bool {
+        debug_assert!(!self.upf_run, "two-state code in a run with UPF");
         let mut regs = Self::take_ts_registers(&mut self.ts_regs, num_regs as usize);
         let ok = if self.signal_inline_bits.is_empty() {
             self.exec_two_state_line_inner::<false>(insns, &mut regs)
@@ -5676,6 +5684,7 @@ impl Simulator {
         num_regs: u32,
         start: usize,
     ) -> bool {
+        debug_assert!(!self.upf_run, "two-state code in a run with UPF");
         let mut regs = Self::take_ts_registers(&mut self.ts_regs, num_regs as usize);
         let ok = if self.signal_inline_bits.is_empty() {
             self.exec_two_state_ctrl_inner::<false>(insns, &mut regs, start)

@@ -5758,8 +5758,6 @@ impl Simulator {
             force_rescan: false,
             active_force_scans: 0,
             two_state_on: std::env::var("XEZIM_TWO_STATE").as_deref() != Ok("0"),
-            corruption_seen: (0, 0),
-            corruption: false,
             upf_run,
             powered_off_blocks: Vec::new(),
             powered_off_seen: (0, 0),
@@ -6201,7 +6199,8 @@ impl Simulator {
             #[cfg(feature = "jit")]
             prof_ts_native_bails: 0,
             #[cfg(feature = "jit")]
-            ts_jit_on: std::env::var("XEZIM_TS_JIT").is_ok_and(|v| !v.is_empty() && v != "0"),
+            ts_jit_on: !upf_run
+                && std::env::var("XEZIM_TS_JIT").is_ok_and(|v| !v.is_empty() && v != "0"),
             #[cfg(feature = "jit")]
             ts_jit_evals: Vec::new(),
             #[cfg(feature = "jit")]

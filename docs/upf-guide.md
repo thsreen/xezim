@@ -127,9 +127,9 @@ the run with `$fatal` when it is powered down. Modules found with `-v` and
 block is named `genblk<n>` as IEEE 1800 §27.6 numbers it. Variables of an
 interface inside a domain are not corrupted; a warning names them.
 
-The two-state executor, which holds no x, is off for the whole design from
-the moment a domain loses power until every domain is powered again; with all
-domains on, a run with `--upf` is as fast as one without. Clocked blocks whose every output is
+The two-state executor, which holds no x, is never used in a run with
+`--upf`, whatever `XEZIM_TWO_STATE` says. Blocks run on an executor that keeps
+the x bits of every value, or on the general four-state one. Clocked blocks whose every output is
 corrupted are not run while the domain is off, so a clock edge in the very
 time step that restores the power leaves those registers x until the next
 edge. `[PROF] powered_off_skips` (with `--verbose`) counts them.
