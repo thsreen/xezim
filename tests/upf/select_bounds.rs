@@ -7,7 +7,7 @@ use crate::support::{Case, ONE_DOMAIN};
 
 /// Runs `body` in a module, as a UPF run and a plain one, with the executor
 /// that keeps x bits and with the general one, and expects `want` of each.
-fn check(name: &str, body: &str, stimulus: &str, want: &[&str]) {
+pub fn check(name: &str, body: &str, stimulus: &str, want: &[&str]) {
     for (upf, executor) in [(true, "1"), (true, "0"), (false, "1"), (false, "0")] {
         let supply = if upf {
             "s = supply_on(\"/tb/u/VDD\", 1.0); s = supply_on(\"/tb/u/VSS\", 0.0);"

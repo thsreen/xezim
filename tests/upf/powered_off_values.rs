@@ -258,3 +258,57 @@ endmodule
         }
     }
 }
+
+/// A whole-array copy (§7.6) and a loop over the elements, both of which can
+/// move the array in one step, with live data in the source.
+const BULK: &str = r#"
+module src; reg [31:0] a[0:255]; endmodule
+module blk(input clk);
+  reg [31:0] b[0:255], c[0:255], d[0:255]; integer i;
+  always @(posedge clk) b <= tb.live.a;
+  always @(posedge clk) d = tb.live.a;
+  always @(posedge clk) for (i = 0; i < 256; i = i + 1) c[i] <= tb.live.a[i];
+endmodule
+module dut(input clk); blk u_d(.clk(clk)); endmodule
+module tb; import UPF::*; reg clk = 0; reg s; integer k, x, good;
+  src live(); dut u(.clk(clk));
+  task tick; #1 clk = 1; #1 clk = 0; #1; endtask
+  task show(input string t);
+    x = 0; good = 0;
+    for (k = 0; k < 256; k = k + 1) begin
+      x += (u.u_d.b[k] === 'x) + (u.u_d.c[k] === 'x) + (u.u_d.d[k] === 'x);
+      good += (u.u_d.b[k] === k) + (u.u_d.c[k] === k) + (u.u_d.d[k] === k);
+    end
+    $display("R:%s x=%0d good=%0d", t, x, good);
+  endtask
+  initial begin
+    s = supply_on("/tb/u/VDD", 1.0); s = supply_on("/tb/u/VSS", 0.0);
+    #1 for (k = 0; k < 256; k = k + 1) live.a[k] = k;
+    tick; show("on");
+    s = supply_off("/tb/u/VDD"); #1 show("off"); tick; tick; show("copied");
+    s = supply_on("/tb/u/VDD", 1.0); #1 show("up"); tick; show("again"); $finish;
+  end
+endmodule
+"#;
+
+#[test]
+fn a_bulk_copy_does_not_write_a_powered_off_memory() {
+    for executor in ["1", "0"] {
+        let run = Case::new(&format!("off_bulk_{executor}"), BULK)
+            .env("XEZIM_TS_X", executor)
+            .upf(ONE_DOMAIN)
+            .run();
+        assert!(run.ok, "{}{}", run.out, run.err);
+        assert_eq!(
+            run.results(),
+            [
+                "on x=0 good=768",
+                "off x=768 good=0",
+                "copied x=768 good=0",
+                "up x=768 good=0",
+                "again x=0 good=768",
+            ],
+            "XEZIM_TS_X={executor}"
+        );
+    }
+}

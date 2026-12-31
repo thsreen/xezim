@@ -35,4 +35,6 @@ mod powered_off_values;
 mod supply_net_resolve;
 mod unnamed_generate_blocks;
 mod select_bounds;
+mod shifted_operand_x;
+mod signed_constant_x;
 mod wide_vectors;
