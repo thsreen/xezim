@@ -134,7 +134,9 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.7: SuspendedProc carries the event waiter it re-arms on resume.
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc0";
+// §6.8, IEEE 1801 §4.4: PackedMem cells are stored against the initial pattern.
+// IEEE 1801 §4.4: Simulator::power_forces, ::power_forced_names, ::power_cells, ::power_arrays.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc1";
 
 #[derive(Default)]
 struct Session {
@@ -1313,6 +1315,8 @@ impl Simulator {
         self.proc_assign_refresh_done_gen = self.force_epoch_gen;
         // §10.6.2: the writers index is built from the restored entry table.
         self.comb_writer_index = None;
+        self.force_readers = None;
+        self.force_rescan = true;
         // §16.5: the clock cells of the restored sites are indexed again.
         self.sva_scan = SvaScan::default();
         // §16.5.1: the restored samples are compared with every cell at the
@@ -1763,6 +1767,10 @@ checkpoint_state!(
     force_refresh_done_gen,
     forced_names,
     forced_signals,
+    power_arrays,
+    power_cells,
+    power_forced_names,
+    power_forces,
     proc_assign_exprs,
     proc_assign_names,
     proc_assign_refresh_done_gen,

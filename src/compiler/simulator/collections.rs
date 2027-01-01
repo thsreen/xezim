@@ -3669,7 +3669,7 @@ impl Simulator {
         let mut elem_name = base_name.clone();
         for ie in &idx_exprs[..num_unpacked] {
             let iv = self.eval_expr(ie);
-            let idx_i = if iv.has_xz() { None } else { iv.to_i64() };
+            let idx_i = if iv.has_xz() { None } else { iv.to_index() };
             match idx_i {
                 // X / unresolved unpacked index: fall back to the generic path.
                 None => return None,
@@ -3695,11 +3695,7 @@ impl Simulator {
                 oob = true;
                 break;
             }
-            let i = if iv.is_signed {
-                iv.to_i64().unwrap_or(i64::MIN)
-            } else {
-                iv.to_u64().map(|v| v as i64).unwrap_or(i64::MIN)
-            };
+            let i = iv.to_index().unwrap_or(i64::MIN);
             let (l, r) = dims[j];
             let (lo_b, hi_b) = if l <= r { (l, r) } else { (r, l) };
             if i < lo_b || i > hi_b {

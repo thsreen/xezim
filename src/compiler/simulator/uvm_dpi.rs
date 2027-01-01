@@ -1323,6 +1323,7 @@ impl Simulator {
         self.redrive_net_names(&names);
         if let Some(id) = id {
             self.resume_proc_assign(id);
+            self.resume_net_power_forces(id, None);
         }
         true
     }

@@ -436,7 +436,7 @@ impl Simulator {
             }
             // §7.4.6 / §11.5.1: an x/z index selects no element, so the
             // read is the element type's default — never element 0, which
-            // the `to_i64().unwrap_or(0)` key spelling below silently
+            // the key spelling below silently
             // read for a queue/dynamic array whose element type the
             // probes above could not name.
             let ew = self
@@ -472,7 +472,7 @@ impl Simulator {
         let out_of_range = !self.is_associative_array(&name)
             && self.has_dynamic_array(&*name)
             && idx_val
-                .to_i64()
+                .to_index()
                 .is_none_or(|i| i < 0 || i as u64 >= self.get_queue_size(&store_name));
         // Fast path for 1-D arrays: compute signal_id directly
         // via `array_first_id`. Critical for LARGE arrays
@@ -541,7 +541,7 @@ impl Simulator {
         } else {
             // §7.4.6: match the declared (signed) element
             // spelling — `nmem[-2]`, not `nmem[4294967294]`.
-            idx_val.to_i64().unwrap_or(0).to_string()
+            idx_val.to_index().unwrap_or(i64::MIN).to_string()
         };
         let elem_name = Self::name_with_key(&store_name, &idx_str);
         if !out_of_range && let Some(&eid) = self.signal_name_to_id.get(elem_name.as_str()) {

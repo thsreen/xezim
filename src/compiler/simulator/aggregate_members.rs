@@ -1626,7 +1626,7 @@ impl Simulator {
                 return None;
             };
             let value = self.eval_expr(index);
-            let at = value.to_i64().map(|i| if left <= right { i - left } else { left - i });
+            let at = value.to_index().map(|i| if left <= right { i.saturating_sub(left) } else { left.saturating_sub(i) });
             let size = left.abs_diff(right) as i64 + 1;
             row = row.zip(at.filter(|at| (0..size).contains(at))).map(|(row, at)| row * size + at);
         }
@@ -1677,7 +1677,7 @@ impl Simulator {
             && let ExprKind::Index { expr: base, index } = &e.kind
             && let Some(cn) = self.call_result_coll_name(base)
         {
-            let i = self.eval_expr(index).to_i64()?;
+            let i = self.eval_expr(index).to_index()?;
             return self.get_signal_value_by_name(&format!("{}[{}]", cn, i));
         }
         let mut suffix: Vec<String> = Vec::new();
@@ -1689,7 +1689,7 @@ impl Simulator {
                     cur = expr;
                 }
                 ExprKind::Index { expr, index } => {
-                    let i = self.eval_expr(index).to_i64()?;
+                    let i = self.eval_expr(index).to_index()?;
                     suffix.push(format!("[{}]", i));
                     cur = expr;
                 }
@@ -1993,7 +1993,7 @@ impl Simulator {
         if iv.has_xz() {
             return Some(Value::new(ew));
         }
-        let k = iv.to_i64()?;
+        let k = iv.to_index()?;
         let off = if l >= r {
             (r..=l).contains(&k).then(|| k - r)
         } else {
@@ -4076,7 +4076,7 @@ impl Simulator {
                     if iv.is_real || iv.has_xz() {
                         return None;
                     }
-                    steps.push(MemberSel::Index(iv.to_i64()?));
+                    steps.push(MemberSel::Index(iv.to_index()?));
                 }
                 PendingSel::Range { kind, left, right } => {
                     let lv = self.eval_expr(left);
@@ -4086,8 +4086,8 @@ impl Simulator {
                     }
                     steps.push(MemberSel::Range {
                         kind: *kind,
-                        l: lv.to_i64()?,
-                        r: rv.to_i64()?,
+                        l: select_bound(&lv)?,
+                        r: select_bound(&rv)?,
                     });
                 }
             }
@@ -8255,8 +8255,8 @@ impl Simulator {
             self.dollar_bound.push(size as i64 - 1);
             let iv = self.eval_expr(index);
             self.dollar_bound.pop();
-            match iv.to_i64() {
-                Some(i) if !iv.has_xz() => i >= 0 && (i as u64) < size,
+            match iv.to_index() {
+                Some(i) => i >= 0 && (i as u64) < size,
                 _ => false,
             }
         };
@@ -8497,7 +8497,7 @@ impl Simulator {
             if iv.has_xz() {
                 return None;
             }
-            idxs.push(iv.to_i64()?);
+            idxs.push(iv.to_index()?);
         }
         Some((elem_path, coll_base, rev_members, idxs, elem_in_bounds))
     }

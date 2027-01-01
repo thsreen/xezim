@@ -3986,6 +3986,12 @@ impl Simulator {
             self.release_index_evals
         );
         chatter!(
+            "[PROF] powered_off_skips={} active_force_evals={} active_force_scans={}",
+            self.powered_off_skips,
+            self.active_force_evals,
+            self.active_force_scans
+        );
+        chatter!(
             "[PROF] edge_waiters={:.1}ms edge_cg={:.1}ms waiter_iters={}",
             self.prof_edge_waiters as f64 / 1e6,
             self.prof_edge_cg as f64 / 1e6,
@@ -4346,6 +4352,7 @@ impl Simulator {
             + self.prof_ts_bail_forced
             + self.prof_ts_bail_xread
             + self.prof_ts_bail_abort
+            + self.prof_tsx_evals
             > 0
         {
             chatter!(

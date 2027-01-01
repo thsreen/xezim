@@ -8,6 +8,38 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A powered-off domain is never left with its values: what
+  xezim cannot corrupt is an error (IEEE 1801 §4.4). Modules from `-y`/`-v`,
+  unnamed generate blocks, `bind`, `defparam`, implicit nets, driven `inout`
+  ports, the variables of interfaces and programs, and what the domain drives
+  through an interface port or by hierarchical name are corrupted.
+- **Correctness** — Releasing a testbench `force` while its domain is off
+  returns the signal to the value the power intent gives it: x, or the
+  isolation clamp. It kept the forced value (IEEE 1801 §4.4).
+- **Correctness** — A `force` in a task of a part or an element of a variable
+  two or more instances down (`force u.m.v[3:0] = 3;`) holds until its
+  `release`. It was a plain write (§10.6.2, §23.6).
+- **Correctness** — A clocked block writes a `string` again after its
+  `release`, also when it writes the same value (§10.6.2).
+- **Correctness** — A run with `--upf` never uses the two-state executor.
+- **Feature** — `create_supply_net -resolve` resolves a supply net that several
+  switches drive (IEEE 1801 §6.24).
+- **Correctness** — A select with a large, negative or unknown index no longer
+  reaches a real bit, in vectors, memories and struct members (§7.4.6, §11.5.1).
+- **Correctness** — `if (a === b)` matches x with x, `>>>` of an unknown sign
+  makes only the vacated bits x, and a replication of more than 2**20 copies
+  keeps its x (§11.4.5, §11.4.10, §11.4.12.1).
+- **Performance** — Clocked blocks of a powered-off domain are not run, large
+  memories power down in one step, and unwritten memory takes no space.
+- **Waves** — FST files are smaller for quiet designs and no longer contain
+  a padding block that readers took for the end of the file.
+- **Correctness** — A constant expression that is x and is made signed
+  (`q <= $signed(!8'hzz)`) extends as x to a wider target (§10.7, §11.8.3).
+  The upper bits read 0.
+- **Correctness** — A sum, difference or product with a shifted operand is x
+  when the shift moves an x above the target's width (`q[3:0] <= r + (s << 4)`,
+  §11.4.3, §11.6.1). That x was cut off before the addition.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

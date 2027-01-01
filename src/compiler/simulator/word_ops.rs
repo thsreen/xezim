@@ -224,10 +224,85 @@ pub(crate) fn oob_range_select(base: &Value, hi: i64, lo: i64) -> Value {
 
 #[inline]
 pub(super) fn dyn_bit_index(v: &Value) -> Option<usize> {
+    v.to_index().and_then(|i| usize::try_from(i).ok())
+}
+
+/// §11.5.1: the bit position in `v`, or None for one that is x, z or past
+/// every vector. Label arithmetic of 32 bits leaves a position below 0 as a
+/// large unsigned number, so it is read back as signed. A wider position is
+/// exact (`exact_index`), and cutting it to 32 bits read bit 2 for 2**32 + 2.
+#[inline]
+pub(super) fn select_index(v: &Value) -> Option<i64> {
+    let i = v.to_index()?;
+    if v.width <= 32 {
+        return Some(i as i32 as i64);
+    }
+    // Room for the caller to add a select's width.
+    (i.unsigned_abs() < 1 << 62).then_some(i)
+}
+
+/// The width of a select whose bounds are unknown or past every vector: the
+/// `width` it was compiled with if not 0, else from the bounds' low 32 bits
+/// (those of `v[i +: 3]` differ by 2 whatever `i` is). An unknown bound that
+/// was computed has no such bits left: every one of them is x.
+#[cold]
+pub(super) fn lost_select_width(width: u32, a: &Value, b: &Value) -> u32 {
+    if width != 0 {
+        return width;
+    }
+    let low = |v: &Value| v.to_u64().unwrap_or(0) as i32;
+    low(a).wrapping_sub(low(b)).unsigned_abs() + 1
+}
+
+/// §7.4.6: the array index in `v`. An x or z index, and one no array can
+/// reach, is below every array.
+#[inline]
+pub(super) fn array_index(v: &Value) -> i64 {
+    if v.width > 64 || v.has_xz() {
+        return v.to_index().unwrap_or(i64::MIN);
+    }
+    v.to_u64().unwrap_or(0) as i64
+}
+
+/// The entry of a jump or value table that `v` names. None for a value with x
+/// or z bits, or one past every table.
+#[inline]
+pub(super) fn table_index(v: &Value) -> Option<usize> {
+    if v.width > 64 {
+        return v.to_index().and_then(|i| usize::try_from(i).ok());
+    }
     if v.has_xz() {
         return None;
     }
-    Some(v.to_u64().unwrap_or(0) as usize)
+    v.to_u64().map(|i| i as usize)
+}
+
+/// A select bound of the interpreter as a number that a declared label or a
+/// width can be added to: one past every vector stays past it. None for an
+/// index with x or z bits, or one of more than 64 bits that does not fit.
+pub(super) fn select_bound(v: &Value) -> Option<i64> {
+    v.to_index().map(|i| i.clamp(-(1 << 40), 1 << 40))
+}
+
+/// §11.5.1: a store of `val` to bits `[hi:lo]` of an array element, as the
+/// low and high bit to store and the part of `val` that belongs there. The
+/// bits below 0 are dropped. None when the store writes nothing.
+pub(super) fn elem_range_store<'a>(
+    hi: &Value,
+    lo: &Value,
+    val: &'a Value,
+) -> Option<(u32, u32, std::borrow::Cow<'a, Value>)> {
+    let (hi, lo) = (hi.to_index()?, lo.to_index()?);
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    let high = u32::try_from(hi).ok().filter(|&h| h < u32::MAX)?;
+    if lo >= 0 {
+        return Some((lo as u32, high, std::borrow::Cow::Borrowed(val)));
+    }
+    if oob_select_whole() {
+        return None;
+    }
+    let below = Value::from_u64(lo.unsigned_abs(), 64);
+    Some((0, high, std::borrow::Cow::Owned(val.shift_right(&below))))
 }
 
 // ===========================================================================

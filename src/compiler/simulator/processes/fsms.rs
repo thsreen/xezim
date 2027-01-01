@@ -186,7 +186,9 @@ impl Simulator {
         &self,
         cb: &super::bytecode::CompiledBlock,
     ) -> Option<Box<ProcFsmTs>> {
-        if std::env::var("XEZIM_PROC_FSM_TS").as_deref() == Ok("0") {
+        if !self.two_state_on
+            || self.upf_run
+            || std::env::var("XEZIM_PROC_FSM_TS").as_deref() == Ok("0") {
             return None;
         }
         let block = super::bytecode::lower_two_state(

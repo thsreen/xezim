@@ -2367,6 +2367,8 @@ impl Simulator {
             StatementKind::ProceduralContinuous(pc) => match pc {
                 ProceduralContinuous::Assign { lvalue, rvalue }
                 | ProceduralContinuous::Force { lvalue, rvalue } => {
+                    // IEEE 1801 §4.4: a force of the power intent.
+                    let own = std::mem::take(&mut self.power_own);
                     // §4.4.2.2: this may end a loop that the late rounds
                     // stopped (`note_late_overrides`).
                     self.override_stmts += 1;
@@ -2374,6 +2376,8 @@ impl Simulator {
                     // the statement runs. An x or z index selects nothing
                     // (§11.5.1), so the statement does nothing.
                     let fixed = self.force_fixed_selects(lvalue);
+                    let named = self.force_named_base(fixed.as_ref().unwrap_or(lvalue));
+                    let fixed = named.or(fixed);
                     // The hold form, `force b[k] = b[k];`, which UPF
                     // retention writes in a loop over an array: the
                     // right-hand side reads the element the force picked,
@@ -2450,6 +2454,10 @@ impl Simulator {
                         None
                     };
                     if let Some((sel, clip)) = partial_sel {
+                        if own {
+                            let bits = Some((sel.2, sel.3));
+                            self.record_power_force(None, Some(sel.0), bits, lvalue, rvalue);
+                        }
                         // A whole port that a collapsed connection shares with
                         // a variable is forced as a part force of all its
                         // bits (`force_port_whole`): it reports cbForce and
@@ -2467,7 +2475,11 @@ impl Simulator {
                     let target = self.force_target(lvalue);
                     let vpi_target = target.as_ref().map(|(_, id)| *id);
                     if let Some((_, Some(id))) = &target {
+                        self.split_powered_down_array(*id);
                         self.note_late_override_hit(*id);
+                    }
+                    if own && let Some((name, id)) = &target {
+                        self.record_power_force(Some(name), *id, None, lvalue, rvalue);
                     }
 
                     if is_force {
@@ -2581,6 +2593,7 @@ impl Simulator {
                     // that only read pick no bits then, and are not evaluated
                     // (`[PROF] release_index_evals`). Compiled code takes the
                     // same test before handing such a statement over.
+                    let own = std::mem::take(&mut self.power_own);
                     if self.skip_idle_release(stmt) {
                         return;
                     }
@@ -2595,6 +2608,8 @@ impl Simulator {
                     // something.
                     let fixed = self.force_fixed_selects(lvalue);
                     self.release_index_evals += u64::from(fixed.is_some());
+                    let named = self.force_named_base(fixed.as_ref().unwrap_or(lvalue));
+                    let fixed = named.or(fixed);
                     let lvalue = fixed.as_ref().unwrap_or(lvalue);
                     // An index may have forced or assigned something. A select
                     // with a side effect in a hierarchical name is left to the
@@ -2639,6 +2654,9 @@ impl Simulator {
                         if let Some((sel, _)) = self.force_select_part(lvalue) {
                             // cbRelease of a whole port, as below.
                             let whole_id = self.whole_part_target(lvalue, &sel);
+                            if own {
+                                self.forget_power_force(None, Some(sel.0), Some((sel.2, sel.3)));
+                            }
                             self.release_partial(sel);
                             if whole_id.is_some() && self.vpi_cb_mask != 0 {
                                 self.vpi_queue_release(vpi_cb::CB_RELEASE, whole_id);
@@ -2648,6 +2666,20 @@ impl Simulator {
                     }
                     let target = self.force_target(lvalue);
                     let vpi_target = target.as_ref().map(|(_, id)| *id);
+                    if own {
+                        if let Some((name, id)) = &target {
+                            self.forget_power_force(Some(name), *id, None);
+                        }
+                    } else if let Some((_, Some(id))) = &target
+                        && is_packed_id(*id)
+                        && self.packed.segment_corrupt(*id)
+                    {
+                        // Nothing but the power intent forces this element.
+                        return;
+                    }
+                    if let Some((_, Some(id))) = &target {
+                        self.split_powered_down_array(*id);
+                    }
 
                     if is_release {
                         // Lift the FORCE layer. The proc-assign layer (if

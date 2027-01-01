@@ -420,6 +420,10 @@ impl Simulator {
             }
             return;
         }
+        if name == UPF_OWN_TASK {
+            self.power_own = true;
+            return;
+        }
         if name == UPF_REEVAL_TASK {
             self.upf_reevaluate_writers(args);
             return;

@@ -4408,7 +4408,7 @@ impl Simulator {
             let mut cur = lvalue;
             let mut idx = vec![indices[0]];
             while let ExprKind::Index { expr, index } = &cur.kind {
-                idx.insert(0, self.eval_expr(index).to_i64().unwrap_or(0));
+                idx.insert(0, self.eval_expr(index).to_index().unwrap_or(i64::MIN));
                 cur = expr;
             }
             let base_name = match &cur.kind {
@@ -6299,7 +6299,7 @@ impl Simulator {
         if idx.has_xz() {
             return Self::sv_byte(0);
         }
-        let byte = match idx.to_i64() {
+        let byte = match idx.to_index() {
             Some(i) if i >= 0 => base.sv_string_getc(i as usize),
             _ => 0,
         };
@@ -7355,8 +7355,8 @@ impl Simulator {
                 let (left, right, expr) = (&__z.left, &__z.right, &__z.expr);
                 let (l, r) = (self.eval_expr(left), self.eval_expr(right));
                 let (Some(l), Some(r)) = (
-                    l.to_i64().filter(|_| !l.has_xz()),
-                    r.to_i64().filter(|_| !r.has_xz()),
+                    select_bound(&l),
+                    select_bound(&r),
                 ) else {
                     return false;
                 };
@@ -9751,7 +9751,7 @@ impl Simulator {
                 return false;
             }
             let v = self.eval_expr(ie);
-            match v.to_i64() {
+            match v.to_index() {
                 Some(i) if !v.has_xz() && (lo..=hi).contains(&i) => idx.push(i),
                 _ => return false,
             }
@@ -10006,7 +10006,7 @@ impl Simulator {
                 .queue_max_sizes
                 .get(name)
                 .is_none_or(|&m| size < m as u64);
-        let mut base = match first.to_i64() {
+        let mut base = match first.to_index() {
             _ if first.has_xz() => None,
             _ if assoc => Some(format!("{}[{}]", name, self.assoc_key_str(name, &first))),
             Some(i) if i >= 0 && ((i as u64) < size || (append && i as u64 == size)) => {
@@ -10016,7 +10016,7 @@ impl Simulator {
         };
         for (ie, &(lo, hi)) in idx[1..].iter().zip(&dims) {
             let v = self.eval_expr(ie);
-            base = match (base, v.to_i64()) {
+            base = match (base, v.to_index()) {
                 (Some(b), Some(i)) if !v.has_xz() && (lo..=hi).contains(&i) => {
                     Some(format!("{}[{}]", b, i))
                 }
@@ -10328,7 +10328,7 @@ impl Simulator {
             } else if self.has_assoc_entry(&*bname) {
                 Some(self.assoc_key_str(&bname, &iv))
             } else {
-                Some(iv.to_i64().unwrap_or(0).to_string())
+                iv.to_index().map(|i| i.to_string())
             }
         };
         self.pattern_nba_leaves = capture;

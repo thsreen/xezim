@@ -1653,9 +1653,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// with a negative label the difference is taken at 64 bits: at the
     /// index's width a large unsigned index wrapped onto one of those labels
     /// (`logic [-10:20] v; logic [31:0] k = 32'hffff_fff7; v[k]` set label
-    /// -9), and at 64 bits no narrower index does. The caller keeps off this
-    /// path an index wider than 64 bits, and an unsigned 64-bit one on such
-    /// a vector.
+    /// -9), and at 64 bits no narrower index does.
     pub(super) fn emit_label_slot(
         &mut self,
         dim: (i64, i64),
@@ -1663,7 +1661,13 @@ impl<'a> BytecodeCompiler<'a> {
         idx: RegId,
     ) -> RegId {
         let iw = self.lrm_self_width(index);
-        let w = if dim.0.min(dim.1) < 0 { 64 } else { iw.max(32) };
+        // One bit more keeps an unsigned index of 64 bits or more off them.
+        let unsigned = self.expr_signedness(index) != Some(true);
+        let w = if dim.0.min(dim.1) < 0 {
+            iw.saturating_add(u32::from(unsigned)).max(64)
+        } else {
+            iw.max(32)
+        };
         let idx = if iw < w {
             let wide = self.alloc_reg();
             self.emit(Insn::MoveResize(wide, idx, w));
@@ -1677,8 +1681,11 @@ impl<'a> BytecodeCompiler<'a> {
         }
         // Descending: `i - R`; ascending: `R - i` (label `R` is bit 0).
         let k = self.alloc_reg();
-        let bits = (r as u64) & (u64::MAX >> (64 - w.min(64)));
-        self.emit(Insn::LoadConst(k, Box::new(Value::from_u64(bits, w))));
+        let mut label = Value::from_u64(r as u64, 64);
+        label.is_signed = true;
+        let mut label = label.resize(w);
+        label.is_signed = false;
+        self.emit(Insn::LoadConst(k, Box::new(label)));
         let out = self.alloc_reg();
         self.emit(if l >= r {
             Insn::Sub(out, idx, k)

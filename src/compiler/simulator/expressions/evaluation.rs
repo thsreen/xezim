@@ -360,11 +360,11 @@ impl Simulator {
                         .unwrap_or_else(|| vec![(i64::from(value.width) - 1, 0)]);
                     let sel = match &expr.kind {
                         ExprKind::Index { index, .. } => MemberSel::Index(
-                            self.eval_expr(index).to_i64().unwrap_or(i64::MAX)),
+                            self.eval_expr(index).to_index().unwrap_or(i64::MAX)),
                         ExprKind::RangeSelect(r) => MemberSel::Range {
                             kind: r.kind,
-                            l: self.eval_expr(&r.left).to_i64().unwrap_or(i64::MAX),
-                            r: self.eval_expr(&r.right).to_i64().unwrap_or(i64::MAX),
+                            l: self.eval_expr(&r.left).to_index().unwrap_or(i64::MAX),
+                            r: self.eval_expr(&r.right).to_index().unwrap_or(i64::MAX),
                         },
                         _ => unreachable!(),
                     };
@@ -3789,8 +3789,7 @@ impl Simulator {
                 //    pathological signals; the resulting `Value::zero(huge)`
                 //    + `for _ in 0..huge` would either OOM or run forever.
                 //    IEEE 1800 says replication with X count is undefined;
-                //    treat anything above MAX_REPL as 0 and let downstream
-                //    resize handle it.
+                //    treat a string above MAX_REPL copies as empty.
                 const MAX_REPL: u64 = 1 << 20;
                 let count_val = self.eval_expr(count);
                 if exprs.iter().any(|e| self.operand_has_string_type(e)) {
@@ -3821,7 +3820,6 @@ impl Simulator {
                     return Value::from_bytes(&out);
                 }
                 let n_raw = count_val.to_u64().unwrap_or(1);
-                let n = if n_raw > MAX_REPL { 0 } else { n_raw };
                 let inner = if exprs.is_empty() {
                     Value::zero(0)
                 } else {
@@ -3831,7 +3829,22 @@ impl Simulator {
                     }
                     Value::concat_refs(vals.iter().rev())
                 };
-                inner.replicate(n as usize)
+                // The limit is on the bits of the result, the same as for a
+                // vector. One on the copies made `{N{1'bx}}` read 0 from
+                // 2**20 bits up, so a wide vector lost its x silently.
+                let most = u64::from(Value::MAX_WIDTH / inner.width.max(1));
+                if n_raw > most {
+                    self.emit_severity_text(
+                        "Error",
+                        &format!(
+                            "replication of {n_raw} copies is wider than {} bits",
+                            Value::MAX_WIDTH
+                        ),
+                    );
+                    self.saw_fatal = true;
+                    return Value::new(ctx_width.max(1));
+                }
+                inner.replicate(n_raw as usize)
             }
             ExprKind::Index { expr, index } => {
                 // §7.8.1, §11.4.2: probing whether an associative row is
@@ -3927,7 +3940,7 @@ impl Simulator {
                 // (one held in a class property too) reads a character.
                 if self.string_member_char_base(expr) {
                     let text = self.eval_expr(expr).sv_string_bytes();
-                    let i = self.eval_expr(index).to_u64().unwrap_or(0) as usize;
+                    let i = dyn_bit_index(&self.eval_expr(index)).unwrap_or(usize::MAX);
                     return Self::sv_byte(text.get(i).copied().unwrap_or(0));
                 }
 
@@ -3972,14 +3985,13 @@ impl Simulator {
                         if self.is_associative_array(&src) {
                             return self.coll_elem_read(&src, &src, iv, ctx_width);
                         }
-                        if let Some(i) = iv.to_i64().filter(|_| !iv.has_xz()) {
-                            if i >= 0 && (i as u64) < self.get_queue_size(&src) {
-                                if let Some(v) =
-                                    self.get_signal_value_by_name(&format!("{}[{}]", src, i))
-                                {
-                                    return v;
-                                }
-                            }
+                        if let Some(i) = iv.to_index()
+                            && i >= 0
+                            && (i as u64) < self.get_queue_size(&src)
+                            && let Some(v) =
+                                self.get_signal_value_by_name(&format!("{}[{}]", src, i))
+                        {
+                            return v;
                         }
                         // §7.4.6: out of range or x/z reads the element default.
                         return Value::new(32);
@@ -4115,7 +4127,7 @@ impl Simulator {
                 {
                     let ew = self.array_bounds_opt(&k).map(|t| t.2).unwrap_or(1).max(1);
                     let iv = self.eval_expr(index);
-                    return match iv.to_i64().filter(|_| !iv.has_xz()) {
+                    return match iv.to_index() {
                         Some(i) => self
                             .get_signal_value_by_name(&format!("{}[{}]", k, i))
                             .unwrap_or_else(|| Value::new(ew)),
@@ -4329,19 +4341,19 @@ impl Simulator {
                     if let Some((elem_w, l, r)) = shape {
                         // Evaluate the call ONCE, then the index.
                         let base_val = self.eval_expr(expr);
-                        if let Some(idx) = self.eval_expr(index).to_i64() {
-                            if idx >= l.min(r) && idx <= l.max(r) {
-                                let slot = if l >= r {
-                                    (l - idx) as u32
-                                } else {
-                                    (idx - l) as u32
-                                };
-                                let n = ((l - r).unsigned_abs() + 1) as u32;
-                                let off = (n - 1 - slot) * elem_w;
-                                if off + elem_w <= base_val.width {
-                                    return base_val
-                                        .range_select((off + elem_w - 1) as usize, off as usize);
-                                }
+                        if let Some(idx) = self.eval_expr(index).to_index()
+                            && idx >= l.min(r) && idx <= l.max(r)
+                        {
+                            let slot = if l >= r {
+                                (l - idx) as u32
+                            } else {
+                                (idx - l) as u32
+                            };
+                            let n = ((l - r).unsigned_abs() + 1) as u32;
+                            let off = (n - 1 - slot) * elem_w;
+                            if off + elem_w <= base_val.width {
+                                return base_val
+                                    .range_select((off + elem_w - 1) as usize, off as usize);
                             }
                         }
                     }
@@ -4359,7 +4371,7 @@ impl Simulator {
                         iter_name.as_deref(),
                     );
                     // §11.5.1: an x/z index selects no element.
-                    let k = self.eval_expr(index).to_i64().unwrap_or(-1);
+                    let k = self.eval_expr(index).to_index().unwrap_or(-1);
                     let res = if k < 0 || k as usize >= idxs.len() {
                         Value::new(32) // out-of-range read -> x
                     } else if mname.ends_with("_index") {
@@ -4400,7 +4412,7 @@ impl Simulator {
                     self.dollar_bound.push(self.get_queue_size(&qn) as i64 - 1);
                     // §7.4.6: an x/z index reads the element default
                     // (the out-of-range arm below), not element 0.
-                    let k = self.eval_expr(index).to_i64().unwrap_or(-1);
+                    let k = self.eval_expr(index).to_index().unwrap_or(-1);
                     self.dollar_bound.pop();
                     // §7.10.1, §7.8.6: past the queue's size the element does
                     // not exist (a shrink leaves the old cells in the store)
@@ -4458,7 +4470,7 @@ impl Simulator {
                 if let Some(row) = first_coll_row.as_deref() {
                     if self.has_dynamic_array(row) {
                         // §7.4.6: an x/z index reads the element default.
-                        let j = self.eval_coll_index(row, index).to_i64().unwrap_or(-1);
+                        let j = self.eval_coll_index(row, index).to_index().unwrap_or(-1);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
@@ -4679,6 +4691,16 @@ impl Simulator {
                                     }
                                 }
                                 if oob {
+                                    // The last index of a 2-D memory's
+                                    // `m[i][j][k]` is a select of the word,
+                                    // sized below.
+                                    if self.array_2d_opt(root).is_some_and(|(r, c, _)| {
+                                        let cell = format!("{root}[{}][{}]", r.0, c.0);
+                                        !self.has_dynamic_array(&cell)
+                                            && !self.has_array_entry(cell.as_str())
+                                    }) {
+                                        break;
+                                    }
                                     let w = self.width_get(root.as_ref()).unwrap_or(32);
                                     return oob_default_val(self, root.as_ref(), w);
                                 }
@@ -5097,9 +5119,9 @@ impl Simulator {
                                             xz = true;
                                             break;
                                         }
-                                        let i = iv.to_i64().unwrap_or(i64::MIN);
+                                        let i = iv.to_index().unwrap_or(i64::MIN);
                                         let lo_b = dl.min(dr);
-                                        let off = i - lo_b;
+                                        let off = i.saturating_sub(lo_b);
                                         if off < 0 || off as u64 >= count {
                                             oob = true;
                                             break;
@@ -5210,7 +5232,14 @@ impl Simulator {
                         .find_map(|n| self.module.packed_signal_elem_widths.get_key_value(n))
                     {
                         let matched_key = matched_key.clone();
-                        let idx = self.eval_expr(index).to_u64().unwrap_or(0) as usize;
+                        let Some(idx) = dyn_bit_index(&self.eval_expr(index)) else {
+                            // §11.5.1: an x, z or negative index selects no
+                            // element; it read element 0 or wrapped.
+                            if self.packed_array_two_state(&matched_key) {
+                                return Value::zero(elem_w);
+                            }
+                            return Value::new(elem_w);
+                        };
                         // For `pp.words[i]`, the base eval reads the WHOLE
                         // struct, so we slice at struct-field-offset +
                         // i*elem_w. Detect 2-segment Ident form and route
@@ -5436,9 +5465,17 @@ impl Simulator {
                             arr_hi
                         };
                         self.dollar_bound.push(upper_bound);
-                        let l = self.eval_expr(left).to_i64().unwrap_or(0);
-                        let r = self.eval_expr(right).to_i64().unwrap_or(0);
+                        let (lv, rv) = (self.eval_expr(left), self.eval_expr(right));
                         self.dollar_bound.pop();
+                        let (Some(l), Some(r)) = (select_bound(&lv), select_bound(&rv)) else {
+                            // §7.4.6, §7.10.1: an unknown bound selects no
+                            // element: x, and of a queue the empty queue.
+                            if is_dyn || matches!(kind, RangeKind::Constant) {
+                                return Value::zero(0);
+                            }
+                            let n = rv.to_u64().unwrap_or(1).max(1) as u32;
+                            return Value::new(n.saturating_mul(elem_w));
+                        };
                         // §7.10.1: `q[a:b]` with a > b is the EMPTY queue
                         // (`q[3:1]`, and `q[n:$]` on n elements) — not the
                         // swapped range.
@@ -5492,8 +5529,16 @@ impl Simulator {
                             .get(&*nm)
                             .filter(|&&w| w > 1)
                         {
-                            let li = self.eval_expr(left).to_i64().unwrap_or(0);
-                            let ri = self.eval_expr(right).to_i64().unwrap_or(0);
+                            let (lv, rv) = (self.eval_expr(left), self.eval_expr(right));
+                            let (Some(li), Some(ri)) = (select_bound(&lv), select_bound(&rv))
+                            else {
+                                // §11.5.1: an unknown base selects no element.
+                                let n = match kind {
+                                    RangeKind::Constant => 1,
+                                    _ => rv.to_u64().unwrap_or(1).max(1) as u32,
+                                };
+                                return Value::new(n.saturating_mul(elem_w));
+                            };
                             // Label bounds per select kind; `[i +: c]` covers
                             // elements i..i+c-1, `[i -: c]` covers i-c+1..i
                             // (§7.4.1 + §11.5.1 element semantics).
@@ -5544,7 +5589,7 @@ impl Simulator {
                         // makes the whole select x.
                         let base = self.eval_expr(expr);
                         let (av, bv) = (self.eval_expr(left), self.eval_expr(right));
-                        let (Some(a), Some(b)) = (av.to_index(), bv.to_index()) else {
+                        let (Some(a), Some(b)) = (select_bound(&av), select_bound(&bv)) else {
                             let n = match kind {
                                 RangeKind::Constant => 1,
                                 _ => bv.to_u64().unwrap_or(1).max(1),
@@ -5584,7 +5629,7 @@ impl Simulator {
                 // not an index, so it is not shifted — only the constant
                 // `[msb:lsb]` form has two indices (LRM §7.4.1 / §11.5.1).
                 let (li_v, ri_v) = (self.eval_expr(left), self.eval_expr(right));
-                let (Some(mut li), Some(mut ri)) = (li_v.to_index(), ri_v.to_index()) else {
+                let (Some(mut li), Some(mut ri)) = (select_bound(&li_v), select_bound(&ri_v)) else {
                     // §11.5.1: an x/z bound selects nothing: the whole
                     // select reads x at the select's width.
                     let n = match kind {

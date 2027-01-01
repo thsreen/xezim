@@ -98,7 +98,8 @@ impl Simulator {
     /// does not see.
     #[inline]
     fn ts_native_guard(&self, ts: Option<&TsSlot>) -> bool {
-        if self.warn_x || !self.sticky_net_deposits.is_empty() {
+        // Two-state code, which a run with UPF never uses (`exec_with_x_planes`).
+        if self.upf_run || self.warn_x || !self.sticky_net_deposits.is_empty() {
             return false;
         }
         if !self.forced_signals.is_empty() {

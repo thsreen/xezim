@@ -12,9 +12,10 @@
 //! known amount moves both planes, `if (x)` takes the else arm, a `case`
 //! selector with x takes the default arm, an x index reads all-x and
 //! writes nothing. Stores go through the x-plane store helpers the
-//! executors already have. It never aborts, so it is only entered after
-//! the two-state run bailed on an x read (and the stores that run made
-//! were restored), and only for streams the narrow banks can hold —
+//! executors already have. It is entered after the two-state run bailed on
+//! an x read (and the stores that run made were restored), or straight
+//! away in a run with UPF, which never tries the two-state one
+//! (`exec_with_x_planes`), and only for streams the narrow banks can hold —
 //! `TwoStateBlock::tsx` says which.
 use super::*;
 use crate::compiler::bytecode::TsInsn;
@@ -658,29 +659,23 @@ impl Simulator {
                         let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
                         let (sv, sx) = (v!(*s), x!(*s));
                         let n = v!(*amt);
-                        // An unknown amount, or an unknown sign bit, poisons the
-                        // sign-fill (4-state yields all-X for either). An unknown
-                        // sign bit only matters when a sign-fill is actually
-                        // needed (`n > 0`): `x >>> 0` is `x`, never poisoned.
-                        let amtx = x!(*amt) != 0;
-                        let signx = (n > 0) && (*w > 0) && ((sx >> (*w - 1)) & 1) != 0;
-                        if amtx || signx {
-                            set!(*d, (0, m));
+                        // §11.4.10: an unknown amount makes the result x. The
+                        // vacated bits take the sign bit as it is, x or z too;
+                        // the bits shifted down keep their values.
+                        let p = if x!(*amt) != 0 {
+                            (0, m)
                         } else {
-                            let sign = (*w > 0) && ((sv >> (*w - 1)) & 1) != 0;
-                            let (rv, rx) = if n >= *w as u64 {
-                                if sign { (m, 0) } else { (0, 0) }
-                            } else {
-                                let vac = (*w as u64) - n;
-                                let fill = if sign && vac < 64 {
-                                    ((1u64 << n).wrapping_sub(1)) << vac
-                                } else {
-                                    0
-                                };
-                                (((sv >> n) | fill) & m, (sx >> n) & m)
+                            let n = n.min(*w as u64) as u32;
+                            let fill = m & !(m.checked_shr(n).unwrap_or(0));
+                            let sign = |plane: u64| {
+                                if *w > 0 && (plane >> (*w - 1)) & 1 != 0 { fill } else { 0 }
                             };
-                            set!(*d, (rv, rx));
-                        }
+                            (
+                                sv.checked_shr(n).unwrap_or(0) | sign(sv),
+                                sx.checked_shr(n).unwrap_or(0) | sign(sx),
+                            )
+                        };
+                        set!(*d, p);
                     }
                     TsInsn::RangeSelW { d, s, i, w, down, mask } => {
                         let idx = v!(*i) as i64;

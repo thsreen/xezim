@@ -140,7 +140,7 @@ impl Simulator {
         if idx_val.has_xz() {
             return Some(false);
         }
-        let Some(idx) = idx_val.to_i64() else {
+        let Some(idx) = idx_val.to_index() else {
             return Some(false);
         };
         if idx < 0 {
@@ -248,7 +248,7 @@ impl Simulator {
             return Some(false);
         }
         let bv = self.eval_expr(index);
-        let Some(b) = bv.to_i64().filter(|_| !bv.has_xz()) else {
+        let Some(b) = bv.to_index() else {
             return Some(false);
         };
         let Some(key) = self.assoc_key_from_val(&name, &kv) else {

@@ -23,7 +23,9 @@
 //! - the writer flushes a block when it reaches `FST_FLUSH_AT` bytes, and also
 //!   once `XEZIM_FST_FLUSH_SECS` (default 2 s) of wall time have passed since
 //!   the last flush with data waiting (the first block as soon as it has
-//!   data);
+//!   data). Every block starts with the value of every signal, so without an
+//!   explicit setting the time rule waits until the changes outweigh that, at
+//!   most `FST_FLUSH_CAP`: a slow run would otherwise write little else;
 //! - a guard thread wakes every `GUARD_TICK` and hands the simulation thread's
 //!   partial batch to the writer, so no timestep waits on the simulation
 //!   thread for longer than that (and a stuck simulation thread does not hold
@@ -123,6 +125,15 @@ const FST_FLUSH_AT: usize = 64 * 1024 * 1024;
 /// Default for `XEZIM_FST_FLUSH_SECS`.
 const FST_FLUSH_SECS_DEFAULT: f64 = 2.0;
 
+/// Longest wall time a value-change block stays in memory when its changes do
+/// not yet outweigh the start values a flush writes (default setting only).
+const FST_FLUSH_CAP: Duration = Duration::from_secs(60);
+
+/// The time rule writes a block once its uncompressed changes are this many
+/// times the size of the start values, which keeps those a small part of the
+/// file after the changes are compressed.
+const FST_FLUSH_WORTH: usize = 4;
+
 /// The guard thread's period: the longest a finished timestep waits in the
 /// simulation thread's batch before it is handed to the writer.
 const GUARD_TICK: Duration = Duration::from_millis(100);
@@ -137,12 +148,17 @@ const TAIL_WAIT: Duration = Duration::from_secs(30);
 
 /// `XEZIM_FST_FLUSH_SECS`: wall seconds between time-based block flushes;
 /// `0` turns the time rule off (blocks are then flushed at `FST_FLUSH_AT`).
-fn flush_interval() -> Option<Duration> {
-    let secs = std::env::var("XEZIM_FST_FLUSH_SECS")
+/// The second value is the cap up to which a block of few changes may wait,
+/// when the interval was not set explicitly.
+fn flush_interval() -> (Option<Duration>, Option<Duration>) {
+    let set = std::env::var("XEZIM_FST_FLUSH_SECS")
         .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(FST_FLUSH_SECS_DEFAULT);
-    (secs.is_finite() && secs > 0.0).then(|| Duration::from_secs_f64(secs))
+        .and_then(|s| s.trim().parse::<f64>().ok());
+    let secs = set.unwrap_or(FST_FLUSH_SECS_DEFAULT);
+    (
+        (secs.is_finite() && secs > 0.0).then(|| Duration::from_secs_f64(secs)),
+        set.is_none().then_some(FST_FLUSH_CAP),
+    )
 }
 
 /// The `FstBodyWriter` plus the bookkeeping the flush rules need.
@@ -161,12 +177,18 @@ struct Writer {
     flushed_once: bool,
     last_flush: Instant,
     every: Option<Duration>,
+    /// See `flush_interval`.
+    cap: Option<Duration>,
+    /// `body.size()` of an empty block.
+    empty_size: usize,
 }
 
 impl Writer {
     fn new(body: FstBody, mut target: FstTarget, start_time: u64) -> Self {
         target.begin();
+        let (every, cap) = flush_interval();
         Writer {
+            empty_size: body.size(),
             body,
             target,
             last_time: start_time,
@@ -175,7 +197,8 @@ impl Writer {
             open: start_time > 0,
             flushed_once: false,
             last_flush: Instant::now(),
-            every: flush_interval(),
+            every,
+            cap,
         }
     }
 
@@ -211,7 +234,22 @@ impl Writer {
         self.open = false;
         self.flushed_once = true;
         self.last_flush = Instant::now();
+        self.empty_size = self.body.size();
         self.target.commit();
+    }
+
+    /// Wall time after which the time rule writes the block it has now.
+    fn wait_limit(&self) -> Option<Duration> {
+        let every = self.every?;
+        if !self.flushed_once {
+            return Some(Duration::ZERO);
+        }
+        let changes = self.body.size().saturating_sub(self.empty_size);
+        let worth = changes >= self.target.start_values().saturating_mul(FST_FLUSH_WORTH);
+        Some(match self.cap {
+            Some(cap) if !worth => every.max(cap),
+            _ => every,
+        })
     }
 
     /// Time to flush under `XEZIM_FST_FLUSH_SECS`.
@@ -221,8 +259,8 @@ impl Writer {
     fn due(&self) -> bool {
         self.open
             && self
-                .every
-                .is_some_and(|every| !self.flushed_once || self.last_flush.elapsed() >= every)
+                .wait_limit()
+                .is_some_and(|limit| self.last_flush.elapsed() >= limit)
     }
 
     /// How long the writer thread may block before the time rule needs it.
@@ -230,13 +268,8 @@ impl Writer {
         if !self.open {
             return None;
         }
-        self.every.map(|every| {
-            if self.flushed_once {
-                every.saturating_sub(self.last_flush.elapsed())
-            } else {
-                Duration::ZERO
-            }
-        })
+        self.wait_limit()
+            .map(|limit| limit.saturating_sub(self.last_flush.elapsed()))
     }
 
     fn tail(&mut self, time: u64) {
@@ -677,17 +710,19 @@ fn time_table_fix(payload: &[u8]) -> Option<TimeTableFix> {
 //   renaming it over the dump, so the path never holds a partial header.
 // - At the end the final header (end time and counts, one write inside the
 //   first page) goes in last, then the terminator is truncated away; the
-//   finished file is byte for byte what fst-writer would have written, with
-//   the time tables repaired.
+//   finished file holds the blocks fst-writer wrote, with the time tables
+//   repaired and the start values compressed (`compress_frame`).
 //
 // The time-table repair now runs on each block in memory before it is
 // written, so the dump is never rewritten in place.
 
 /// Bytes of an empty SKIP block, the terminator every reader stops at.
 const TERMINATOR: [u8; 9] = [255, 0, 0, 0, 0, 0, 0, 0, 0];
-/// A SKIP block that skips nothing (its length counts only the length field):
-/// padding that moves a terminator off a page boundary.
-const PAD_SKIP: [u8; 9] = [255, 0, 0, 0, 0, 0, 0, 0, 8];
+/// An empty blackout block (type 2, length 9, a count of 0): padding that
+/// moves a terminator off a page boundary. Not a SKIP block: the reference FST
+/// library stops reading at any of those, whatever its length, so everything
+/// behind one was lost without an error.
+const PAD_BLOCK: [u8; 10] = [2, 0, 0, 0, 0, 0, 0, 0, 9, 0];
 const PAGE: u64 = 4096;
 /// Stage-to-dump copy buffer.
 const COPY_CHUNK: usize = 1 << 20;
@@ -699,12 +734,97 @@ const HEADER_BYTES: usize = 330;
 /// terminator's offset.
 fn terminator_at(at: u64) -> (Vec<u8>, u64) {
     if at % PAGE > PAGE - TERMINATOR.len() as u64 {
-        let mut v = PAD_SKIP.to_vec();
+        let mut v = PAD_BLOCK.to_vec();
         v.extend_from_slice(&TERMINATOR);
-        (v, at + PAD_SKIP.len() as u64)
+        (v, at + PAD_BLOCK.len() as u64)
     } else {
         (TERMINATOR.to_vec(), at)
     }
+}
+
+/// A block's section fields before its start values: type, length, start time,
+/// end time and memory estimate.
+#[cfg(unix)]
+const VC_HEAD: usize = 33;
+/// Deflate level for the start values: they repeat so much that the higher
+/// levels gain little.
+#[cfg(unix)]
+const FRAME_LEVEL: u8 = 4;
+
+#[cfg(unix)]
+fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn push_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+/// The leading part of a value-change block, up to and including its start
+/// values, and how many of the block's own bytes it stands for.
+#[cfg(unix)]
+struct BlockStart {
+    bytes: Vec<u8>,
+    replaces: u64,
+}
+
+/// Compress the start values of the block at `from`. Every block carries the
+/// value of every signal, one byte a bit; fst-writer stores them as they are,
+/// the format also takes them zlib-compressed (stored raw exactly when the two
+/// recorded lengths are equal). Nothing in a block refers to a position by its
+/// distance from the start, so the rest is copied unchanged. `None` leaves the
+/// block as it is.
+#[cfg(unix)]
+fn compress_frame(stage: &std::fs::File, from: u64, to: u64) -> std::io::Result<Option<BlockStart>> {
+    use std::os::unix::fs::FileExt;
+    let mut head = [0u8; VC_HEAD + 30];
+    let known = ((to - from) as usize).min(head.len());
+    let head = &mut head[..known];
+    stage.read_exact_at(head, from)?;
+    if known <= VC_HEAD || !VC_TYPES.contains(&head[0]) {
+        return Ok(None);
+    }
+    let section = u64::from_be_bytes(head[1..9].try_into().unwrap_or([0; 8]));
+    let mut at = VC_HEAD;
+    let (Some(raw), Some(stored), Some(signals)) = (
+        read_varint(head, &mut at),
+        read_varint(head, &mut at),
+        read_varint(head, &mut at),
+    ) else {
+        return Ok(None);
+    };
+    let replaces = at as u64 + stored;
+    if raw != stored || replaces > section || from + 1 + section > to {
+        return Ok(None);
+    }
+    let mut frame = vec![0u8; raw as usize];
+    stage.read_exact_at(&mut frame, from + at as u64)?;
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&frame, FRAME_LEVEL);
+    if packed.len() >= frame.len() {
+        return Ok(None);
+    }
+    let mut bytes = head[..VC_HEAD].to_vec();
+    push_varint(&mut bytes, raw);
+    push_varint(&mut bytes, packed.len() as u64);
+    push_varint(&mut bytes, signals);
+    bytes.extend_from_slice(&packed);
+    let section = section - replaces + bytes.len() as u64;
+    bytes[1..9].copy_from_slice(&section.to_be_bytes());
+    Ok(Some(BlockStart { bytes, replaces }))
 }
 
 /// Test-only fault injection (`XEZIM_FST_KILL_AT=<point>[:<n>]`): SIGKILL the
@@ -839,6 +959,16 @@ impl FstTarget {
         }
     }
 
+    /// Size of the start values in the last block written, which every block
+    /// repeats; 0 where they are not known.
+    fn start_values(&self) -> usize {
+        match &self.inner {
+            TargetKind::Direct { .. } => 0,
+            #[cfg(unix)]
+            TargetKind::Staged(s) => s.start_values,
+        }
+    }
+
     /// fst-writer has written its last block and the header totals.
     fn finish(&mut self) {
         match &mut self.inner {
@@ -866,6 +996,8 @@ struct Staged {
     staged: u64,
     /// Dump offset of the terminator.
     end: u64,
+    /// Bytes of the last block up to the end of its start values.
+    start_values: usize,
     commits: u64,
     kill: Option<(KillPoint, u64)>,
     /// `XEZIM_FST_COMMIT_LOG`: print each committed block's end time.
@@ -895,6 +1027,7 @@ impl Staged {
             out: None,
             staged: 0,
             end: 0,
+            start_values: 0,
             commits: 0,
             kill: kill_hook(),
             log: std::env::var_os("XEZIM_FST_COMMIT_LOG").is_some(),
@@ -1002,29 +1135,49 @@ impl Staged {
         let Some(out) = &self.out else {
             return Ok(());
         };
-        let head_len = TERMINATOR.len() as u64;
-        if to < from + head_len {
+        const HEAD: usize = TERMINATOR.len();
+        if to < from + HEAD as u64 {
             return Ok(());
         }
+        let start = match compress_frame(&self.stage, from, to)? {
+            Some(start) => start,
+            None => {
+                let mut bytes = vec![0u8; HEAD];
+                self.stage.read_exact_at(&mut bytes, from)?;
+                BlockStart { bytes, replaces: HEAD as u64 }
+            }
+        };
+        self.start_values = start.bytes.len();
         let n = self.commits + 1;
-        let tail_at = self.end + (to - from);
-        // Copied in pieces through one buffer: the pieces all land behind
-        // the terminator, so their order does not matter to a reader.
-        let body_from = from + head_len;
+        // Everything behind the head: the rest of the start, then the stage
+        // bytes it does not replace. Copied in pieces through one buffer: the
+        // pieces all land behind the terminator, so their order does not
+        // matter to a reader.
+        let rest_from = from + start.replaces;
+        let rest_at = self.end + start.bytes.len() as u64;
+        let tail_at = rest_at + (to - rest_from);
         let torn_at = if self.kill == Some((KillPoint::Torn, n)) {
-            body_from + (to - body_from) / 2
+            self.end + HEAD as u64 + (tail_at - self.end - HEAD as u64) / 2
         } else {
             u64::MAX
         };
-        let mut buf = vec![0u8; ((to - body_from) as usize).min(COPY_CHUNK)];
-        let mut at = body_from;
-        while at < to {
-            let mut len = ((to - at) as usize).min(buf.len());
-            if at < torn_at {
-                len = len.min((torn_at - at) as usize);
-            }
-            self.stage.read_exact_at(&mut buf[..len], at)?;
-            out.write_all_at(&buf[..len], self.end + (at - from))?;
+        let mut buf = vec![0u8; ((to - rest_from) as usize).min(COPY_CHUNK)];
+        let mut at = self.end + HEAD as u64;
+        while at < tail_at {
+            let piece = if at < rest_at {
+                &start.bytes[(at - self.end) as usize..]
+            } else {
+                let len = ((tail_at - at) as usize).min(buf.len());
+                self.stage
+                    .read_exact_at(&mut buf[..len], rest_from + (at - rest_at))?;
+                &buf[..len]
+            };
+            let len = if at < torn_at {
+                piece.len().min((torn_at - at) as usize)
+            } else {
+                piece.len()
+            };
+            out.write_all_at(&piece[..len], at)?;
             at += len as u64;
             if at >= torn_at {
                 self.maybe_kill(KillPoint::Torn, n);
@@ -1034,9 +1187,7 @@ impl Staged {
         out.write_all_at(&term, tail_at)?;
         self.maybe_kill(KillPoint::Body, n);
         // The commit: 9 bytes inside one page (`terminator_at`).
-        let mut head = [0u8; TERMINATOR.len()];
-        self.stage.read_exact_at(&mut head, from)?;
-        out.write_all_at(&head, self.end)?;
+        out.write_all_at(&start.bytes[..HEAD], self.end)?;
         self.end = term_at;
         self.commits = n;
         Ok(())

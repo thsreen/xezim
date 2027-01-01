@@ -1144,10 +1144,20 @@ impl<'a> BytecodeCompiler<'a> {
                         || (!is_shift
                             && !matches!(op, BinaryOp::Power)
                             && self.expr_signedness(right) == Some(false)));
-                let sub_ctx = if joint_unsigned
-                    && !is_self_determined
+                // §11.4.3, §11.6.1: a sum is x when any bit of an operand is,
+                // also one above the target. A shift moves an x up there:
+                // `q[3:0] <= r + (s << 4)` with a 1-bit `s` and a 32-bit `r`
+                // shifts at 32 bits. Take the whole expression width then; the
+                // low bits alone lost the x.
+                let shift_operand = !is_self_determined
                     && !is_shift
                     && !matches!(op, BinaryOp::Power)
+                    && (has_context_shift(left) || has_context_shift(right));
+                let sub_ctx = if shift_operand
+                    || joint_unsigned
+                        && !is_self_determined
+                        && !is_shift
+                        && !matches!(op, BinaryOp::Power)
                 {
                     sub_ctx
                         .max(self.lrm_self_width(left))
@@ -1240,9 +1250,10 @@ impl<'a> BytecodeCompiler<'a> {
                     // pattern the shift arms use (`opw = ctx_width.max(lw)`);
                     // a self width of 0 (unknown) keeps the historical
                     // `ctx_width` resize.
+                    let ctx = if shift_operand { sub_ctx } else { ctx_width };
                     let (lctx, rctx) = (
-                        ctx_width.max(self.lrm_self_width(left)),
-                        ctx_width.max(self.lrm_self_width(right)),
+                        ctx.max(self.lrm_self_width(left)),
+                        ctx.max(self.lrm_self_width(right)),
                     );
                     self.emit(Insn::Resize(l, lctx));
                     self.emit(Insn::Resize(r, rctx));
@@ -2391,10 +2402,9 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let idx = self.compile_expr(index, 0)?;
                 let idx = match sel_dim {
-                    Some(d) if d.0.min(d.1) < 0 && self.lrm_self_width(index) > 32 => {
-                        // §7.4.1: a wide signed index requires a signed
-                        // label offset of the same width.
-                        self.emit_packed_elem_offset(Some(d), index, idx, 1)
+                    Some(d) if self.bit_index_wraps(index, d.0.min(d.1)) => {
+                        let idx = self.exact_index(index, idx, 2);
+                        self.emit_exact_slot(d, idx)
                     }
                     Some(d) => {
                         let idx = self.widen_part_select_base(index, idx);
@@ -2731,7 +2741,11 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                     let idx = self.compile_expr(left, 0)?;
+                    // Room for the scaling by an element's width below.
+                    let exact = elem_dim.is_none()
+                        && self.part_index_wraps(left, elem.map_or(1, |(_, ew)| ew));
                     let idx = match elem_dim {
+                        _ if exact => self.exact_index(left, idx, 26),
                         Some(d) => self.emit_label_slot(d, left, idx),
                         None => self.widen_part_select_base(left, idx),
                     };
@@ -2744,6 +2758,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let sel_dim = elem.map(|(d, _)| d).or_else(|| self.sel_base_dim(expr));
                     let idx = match sel_dim {
                         Some(_) if elem_dim.is_some() => idx,
+                        Some(d) if exact => self.emit_exact_slot(d, idx),
                         Some(d) => self.emit_packed_slot_index(Some(d), idx),
                         None => idx,
                     };
@@ -2754,6 +2769,10 @@ impl<'a> BytecodeCompiler<'a> {
                     // Element slot to bit offset: the first bit of the slot
                     // for an upward range, its last bit for a downward one.
                     let (idx, width) = match elem {
+                        Some((_, ew)) if exact => (
+                            self.emit_exact_slot_bit(idx, ew, if up { 0 } else { ew - 1 }),
+                            width.saturating_mul(ew),
+                        ),
                         Some((_, ew)) => (
                             self.emit_slot_bit(idx, ew, if up { 0 } else { ew - 1 }),
                             width.saturating_mul(ew),

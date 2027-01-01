@@ -403,9 +403,7 @@ impl Simulator {
         if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
             && id < self.active_force_signal_epochs.len()
         {
-            self.active_force_signal_epochs[id] =
-                self.active_force_signal_epochs[id].wrapping_add(1);
-            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+            self.bump_force_epoch(id);
         }
     }
 

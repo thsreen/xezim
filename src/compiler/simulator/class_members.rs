@@ -3418,7 +3418,7 @@ impl Simulator {
             && bounds.len() == indices.len()
         {
             for (index, &(lo, hi)) in indices.into_iter().rev().zip(&bounds) {
-                let value = self.eval_expr(index).to_i64()?;
+                let value = self.eval_expr(index).to_index()?;
                 if !(lo.min(hi)..=lo.max(hi)).contains(&value) {
                     return None;
                 }

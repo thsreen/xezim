@@ -1451,6 +1451,12 @@ impl Simulator {
             .map(|(n, _)| n)
     }
 
+    /// The storage name of the fixed unpacked array `expr` names, of any
+    /// number of dimensions, and whether it has more than one.
+    pub(super) fn resolve_any_memory_name(&self, expr: &Expression) -> Option<(String, bool)> {
+        self.resolve_memory_name(expr, MemKind::Either)
+    }
+
     /// The storage name of the fixed unpacked array `expr` names, of the
     /// `kind` asked for: one-dimensional (`module.arrays`), multidimensional
     /// (`arrays_2d` / `arrays_nd`), or either, with whether it is

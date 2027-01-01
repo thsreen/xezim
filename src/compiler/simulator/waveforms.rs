@@ -131,6 +131,7 @@ impl WaveSuppressor {
     /// nothing mean a typo, so only then is it worth a warning.  With a
     /// whitelist, an entry that never fired may simply have had nothing to do.
     pub(crate) fn report(&self, tag: &str, whole_design: bool) {
+        let mut lines: Vec<String> = Vec::new();
         for (idx, s) in self.scopes.iter().enumerate() {
             let module = s.entry.strip_prefix("module:").unwrap_or(s.entry.as_str());
             if s.dropped == 0 {
@@ -148,24 +149,38 @@ impl WaveSuppressor {
                     );
                 }
             } else if self.all == Some(idx) {
-                eprintln!(
+                lines.push(format!(
                     "{} Suppressed {} signals under the top module '{}'",
                     tag, s.dropped, module
-                );
+                ));
             } else if s.by_module {
-                eprintln!(
+                lines.push(format!(
                     "{} Suppressed {} signals under {} instance(s) of module '{}'",
                     tag,
                     s.dropped,
                     s.paths.len(),
                     module,
-                );
+                ));
             } else {
-                eprintln!(
+                lines.push(format!(
                     "{} Suppressed {} signals under scope '{}'",
                     tag, s.dropped, s.entry
-                );
+                ));
             }
+        }
+        // One line for a long list: a file of suppressed scopes otherwise
+        // filled the log. `--verbose` prints them all.
+        const LISTED: usize = 5;
+        if lines.len() > LISTED && !xezim_core::compile_verbose() {
+            let dropped: usize = self.scopes.iter().map(|s| s.dropped).sum();
+            eprintln!(
+                "{tag} Suppressed {dropped} signals under {} --wave-suppress entries (--verbose lists them)",
+                lines.len()
+            );
+            return;
+        }
+        for line in lines {
+            eprintln!("{line}");
         }
     }
 }

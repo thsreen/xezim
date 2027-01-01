@@ -5779,6 +5779,7 @@ impl Simulator {
             .keys()
             .map(|(_, mp)| mp.clone())
             .collect();
+        let upf_run = has_power_intent(&module);
         let mut sim = Self {
             prev_val,
             prev_xz,
@@ -5799,6 +5800,11 @@ impl Simulator {
             real_signals,
             multi_dim_array_names,
             forced_signals: HashMap::default(),
+            power_forces: HashMap::default(),
+            power_forced_names: HashMap::default(),
+            power_cells: HashSet::default(),
+            power_arrays: HashSet::default(),
+            power_own: false,
             sticky_net_deposits: HashMap::default(),
             sticky_dbg: std::env::var_os("XEZIM_DEPOSIT_STICKY_DEBUG").is_some(),
             comb_writer_counts: HashMap::default(),
@@ -5812,6 +5818,16 @@ impl Simulator {
             pending_repin_ids: Vec::new(),
             refresh_scratch_a: Vec::new(),
             refresh_scratch_b: Vec::new(),
+            force_readers: None,
+            force_epoch_log: Vec::new(),
+            force_rescan: false,
+            active_force_scans: 0,
+            two_state_on: std::env::var("XEZIM_TWO_STATE").as_deref() != Ok("0"),
+            upf_run,
+            powered_off_blocks: Vec::new(),
+            powered_off_seen: (0, 0),
+            force_value_gen: 0,
+            powered_off_skips: 0,
             comb_writer_index: None,
             prop_raw_ty_cache: std::cell::RefCell::new(HashMap::default()),
             typedef_target_cache: std::cell::RefCell::new(HashMap::default()),
@@ -6249,7 +6265,8 @@ impl Simulator {
             #[cfg(feature = "jit")]
             prof_ts_native_bails: 0,
             #[cfg(feature = "jit")]
-            ts_jit_on: std::env::var("XEZIM_TS_JIT").is_ok_and(|v| !v.is_empty() && v != "0"),
+            ts_jit_on: !upf_run
+                && std::env::var("XEZIM_TS_JIT").is_ok_and(|v| !v.is_empty() && v != "0"),
             #[cfg(feature = "jit")]
             ts_jit_evals: Vec::new(),
             #[cfg(feature = "jit")]

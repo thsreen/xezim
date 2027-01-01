@@ -3,7 +3,26 @@
 use super::*;
 
 impl Simulator {
+    /// Advance the write generation of signal `id`, which armed forces and
+    /// procedural assigns compare their operands against (§10.6.1, §10.6.2).
+    #[inline(always)]
+    pub(in crate::compiler::simulator) fn bump_force_epoch(&mut self, id: usize) {
+        self.active_force_signal_epochs[id] = self.active_force_signal_epochs[id].wrapping_add(1);
+        self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+        if !self.force_rescan {
+            // Past this many writes a look at every force is no dearer.
+            const LOGGED: usize = 4096;
+            if self.force_epoch_log.len() < LOGGED {
+                self.force_epoch_log.push(id);
+            } else {
+                self.force_epoch_log.clear();
+                self.force_rescan = true;
+            }
+        }
+    }
+
     pub(in crate::compiler::simulator) fn remove_active_force_expr(&mut self, key: &str) {
+        let before = self.active_force_exprs.len();
         self.active_force_exprs.retain(|entry| {
             if entry.key != key {
                 return true;
@@ -11,6 +30,9 @@ impl Simulator {
             self.unresolved_force_count -= usize::from(entry.has_unresolved_reads);
             false
         });
+        if self.active_force_exprs.len() != before {
+            self.force_readers = None;
+        }
     }
 
     pub(in crate::compiler::simulator) fn remove_active_proc_assign(&mut self, key: &str) {
@@ -29,6 +51,12 @@ impl Simulator {
                 .resize(self.signal_table.len(), 0);
         }
         self.unresolved_force_count += usize::from(entry.has_unresolved_reads);
+        if let Some(readers) = &mut self.force_readers {
+            let idx = self.active_force_exprs.len() as u32;
+            for &id in &entry.read_signal_ids {
+                readers.entry(id).or_default().push(idx);
+            }
+        }
         self.active_force_exprs.push(entry);
     }
 
@@ -251,6 +279,29 @@ impl Simulator {
             }
         }
     }
+    /// Whether an operand of armed force `idx` was written since the force
+    /// was last evaluated.
+    fn force_due(&self, idx: usize) -> bool {
+        let entry = &self.active_force_exprs[idx];
+        let now = |id: &usize| self.active_force_signal_epochs.get(*id).copied().unwrap_or(0);
+        entry
+            .read_signal_ids
+            .iter()
+            .zip(&entry.read_epochs)
+            .any(|(id, &seen)| now(id) != seen)
+    }
+
+    /// The armed forces that read each signal.
+    fn index_force_readers(&self) -> HashMap<usize, Vec<u32>> {
+        let mut readers: HashMap<usize, Vec<u32>> = HashMap::default();
+        for (idx, entry) in self.active_force_exprs.iter().enumerate() {
+            for &id in &entry.read_signal_ids {
+                readers.entry(id).or_default().push(idx as u32);
+            }
+        }
+        readers
+    }
+
     pub(in crate::compiler::simulator) fn refresh_active_forces(&mut self) {
         // Not while an override's right-hand side is evaluated
         // (`eval_override`).
@@ -267,14 +318,11 @@ impl Simulator {
             return;
         }
         let entry_count = self.active_force_exprs.len();
-        // Reuse the scratch buffers (no fresh allocation per call — any entry
+        // Reuse the scratch buffer (no fresh allocation per call — any entry
         // with an unresolved read defeats the epoch fast-exit above, so this
         // runs on every settle while such an entry is active). \"Take\" them
         // out so the loop can mutate `self` while holding the local vectors.
-        let mut conservative_done = std::mem::take(&mut self.refresh_scratch_a);
         let mut evaluated = std::mem::take(&mut self.refresh_scratch_b);
-        conservative_done.resize(entry_count, false);
-        conservative_done.fill(false);
         evaluated.resize(entry_count, false);
         evaluated.fill(false);
         // Malformed cyclic overrides can keep changing forever. The normal
@@ -282,31 +330,47 @@ impl Simulator {
         // work bounded and allow a later settle call to continue propagation.
         let budget = entry_count.saturating_mul(4).saturating_add(16);
         let mut work = 0usize;
+        // The entries due, lowest first: the first one due is always the next
+        // one evaluated. An evaluation makes others due only through the
+        // signals it writes, so those are looked up by reader instead of
+        // scanning every entry again, which took time in the square of the
+        // number of forces. The same goes for the signals written since the
+        // last pass (`force_epoch_log`), unless there were too many to list.
+        let mut due = std::collections::BTreeSet::new();
+        if self.unresolved_force_count > 0 {
+            self.force_rescan = true;
+        }
 
         while work < budget {
-            let mut next = None;
-            for (idx, entry) in self.active_force_exprs.iter().enumerate() {
-                let needs_eval = if entry.has_unresolved_reads {
-                    !conservative_done[idx]
-                } else {
-                    entry
-                        .read_signal_ids
-                        .iter()
-                        .zip(entry.read_epochs.iter())
-                        .any(|(&id, &seen)| {
-                            self.active_force_signal_epochs
-                                .get(id)
-                                .copied()
-                                .unwrap_or(0)
-                                != seen
-                        })
+            let written = std::mem::take(&mut self.force_epoch_log);
+            if std::mem::take(&mut self.force_rescan) {
+                self.active_force_scans += entry_count as u64;
+                due.extend((0..entry_count).filter(|&idx| {
+                    if self.active_force_exprs[idx].has_unresolved_reads {
+                        !evaluated[idx]
+                    } else {
+                        self.force_due(idx)
+                    }
+                }));
+            } else if !written.is_empty() {
+                let readers = match self.force_readers.take() {
+                    Some(readers) => readers,
+                    None => self.index_force_readers(),
                 };
-                if needs_eval {
-                    next = Some(idx);
-                    break;
+                for id in written {
+                    for &idx in readers.get(&id).into_iter().flatten() {
+                        self.active_force_scans += 1;
+                        // One with an unresolved read runs once in a pass.
+                        if !self.active_force_exprs[idx as usize].has_unresolved_reads
+                            && self.force_due(idx as usize)
+                        {
+                            due.insert(idx as usize);
+                        }
+                    }
                 }
+                self.force_readers = Some(readers);
             }
-            let Some(idx) = next else {
+            let Some(idx) = due.pop_first() else {
                 break;
             };
             work += 1;
@@ -323,9 +387,6 @@ impl Simulator {
                     entry.has_unresolved_reads,
                 )
             };
-            if is_conservative {
-                conservative_done[idx] = true;
-            }
             if self.active_force_exprs[idx].partial {
                 if let Some((_, Some(id))) = self.force_target(&lvalue) {
                     // The net's store in the force's scope, not that of a
@@ -359,9 +420,11 @@ impl Simulator {
                     self.packed.release_forced(id);
                     self.assign_value(&lvalue, &v);
                     self.force_cell(id, v);
+                    self.force_value_gen += 1;
                 }
                 Some((_, Some(id))) => {
                     if self.forced_signals.get(&id) != Some(&v) {
+                        self.force_value_gen += 1;
                         self.forced_signals.remove(&id);
                         self.ctl_note_external_write(id);
                         self.assign_value(&lvalue, &v);
@@ -398,6 +461,8 @@ impl Simulator {
                 .collect();
         }
 
+        // Stopped by the budget: the rest is due at the next call.
+        self.force_rescan |= !due.is_empty();
         self.force_refresh_done_gen = self.force_epoch_gen;
         self.active_force_skips += self
             .active_force_exprs
@@ -406,7 +471,6 @@ impl Simulator {
             .filter(|(idx, entry)| !entry.has_unresolved_reads && !evaluated[*idx])
             .count() as u64;
         // Return the scratch buffers for reuse on the next pass.
-        self.refresh_scratch_a = conservative_done;
         self.refresh_scratch_b = evaluated;
     }
 
@@ -550,6 +614,9 @@ impl Simulator {
     ) {
         let Some((name, None)) = target else {
             // id-keyed target (below).
+            if target.as_ref().is_some_and(|(_, id)| self.power_forces_whole(*id)) {
+                return; // a force of the power intent is above the assign
+            }
             return self.reestablish_proc_assign_id(target);
         };
         if self.proc_assign_names.contains(name) {
@@ -627,6 +694,7 @@ impl Simulator {
             && !self.packed.any_forced()
             && self.sticky_net_deposits.is_empty()
             && !self.untracked_override_write
+            && !self.power_own
             && self.vpi_cb_mask == 0
             && !crate::compiler::simulator::run_options::vpi_libs_configured()
     }
@@ -694,6 +762,7 @@ impl Simulator {
                 for n in e.read_epochs.iter_mut() {
                     *n = n.wrapping_sub(1);
                 }
+                sim.force_rescan = true;
                 sim.force_epoch_gen = sim.force_epoch_gen.wrapping_add(1);
             }
             sim.prune_partial_pieces(id);
@@ -734,7 +803,7 @@ impl Simulator {
             let forced = sim.partial_forces.contains_key(&id) || sim.force_active_ids.contains(&id);
             let whole = !held && (!forced || sim.comb_writers_of(id).is_empty());
             if !whole {
-                sim.release_partial((id, base, lsb, width));
+                sim.lift_partial((id, base, lsb, width));
             }
             sim.release_peer_bits(id, lsb, width);
             Some(whole)
@@ -751,7 +820,7 @@ impl Simulator {
                     || self.force_active_ids.contains(&peer))
                 && let Some(pb) = self.c_force_base(peer)
             {
-                self.release_partial((peer, pb, lsb, width));
+                self.lift_partial((peer, pb, lsb, width));
             }
         }
     }
@@ -760,7 +829,7 @@ impl Simulator {
     /// its objects (§38.3): without the caller's local and formal frames or
     /// its scope hint, so a name the caller also declares means the
     /// design's own.
-    fn in_root_scope<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+    pub(in crate::compiler::simulator) fn in_root_scope<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let ctx = self.take_process_context();
         let hint = self.name_resolve_hint.replace(None);
         let scope = self.activation_scope.replace(None);
@@ -774,7 +843,7 @@ impl Simulator {
     /// The lvalue of the whole of `id`, a signal or an element of a fixed
     /// unpacked array (`m[2]`, `m[1][2]`), if `force_target` takes it back
     /// to `id`.
-    fn c_force_base(&mut self, id: usize) -> Option<Expression> {
+    pub(in crate::compiler::simulator) fn c_force_base(&mut self, id: usize) -> Option<Expression> {
         let name = self.name_for_id(id).to_string();
         let ident = crate::compiler::simulator::vpi_model::ident_expr;
         let span = crate::ast::Span::dummy();
@@ -858,8 +927,25 @@ impl Simulator {
     }
 
     /// §10.6.2 `release` / §10.6.1 `deassign` of `target` (the name and table
-    /// slot `force_target` resolved, if any).
+    /// slot `force_target` resolved, if any). A force the power intent still
+    /// has on it takes effect again (IEEE 1801 §4.4).
     pub(in crate::compiler::simulator) fn release_override(
+        &mut self,
+        target: Option<(&str, Option<usize>)>,
+    ) {
+        if let Some((name, id)) = target
+            && self.resume_power_force(name, id)
+        {
+            return;
+        }
+        self.lift_override(target);
+        if let Some((_, Some(id))) = target {
+            self.resume_partial_power_forces(id);
+        }
+    }
+
+    /// `release_override` without going back to a force of the power intent.
+    pub(in crate::compiler::simulator) fn lift_override(
         &mut self,
         target: Option<(&str, Option<usize>)>,
     ) {
@@ -1388,6 +1474,62 @@ impl Simulator {
         Some(self.freeze_select_indices_but(lv, &mut bad, literal))
     }
 
+    /// The target `lv` with the hierarchical name under its selects, which a
+    /// task body keeps as member accesses, as the name of the variable or
+    /// array, in each member of a concatenation too. Without it the force of
+    /// `u.v[3:0]` or `u.mem[9]` in a task found no target and was a plain
+    /// write, which the next write replaced (§10.6.2, §23.6). `None` when
+    /// there is no such name.
+    pub(in crate::compiler::simulator) fn force_named_base(
+        &mut self,
+        lv: &Expression,
+    ) -> Option<Expression> {
+        let mut out = lv.clone();
+        let under = match &mut out.kind {
+            ExprKind::Concatenation(parts) => {
+                let mut named = false;
+                for part in parts {
+                    if let Some(e) = self.force_named_base(part) {
+                        *part = e;
+                        named = true;
+                    }
+                }
+                return named.then_some(out);
+            }
+            ExprKind::Index { expr, .. } => &mut **expr,
+            ExprKind::RangeSelect(sel) => &mut *sel.expr,
+            ExprKind::MemberAccess(member) => &mut *member.expr,
+            _ => return None,
+        };
+        let named = match &under.kind {
+            ExprKind::MemberAccess(_) => self.force_storage_name(under),
+            _ => None,
+        };
+        *under = match named {
+            Some(name) => Self::flat_name_ident(name, under.span),
+            None => self.force_named_base(under)?,
+        };
+        Some(out)
+    }
+
+    /// The name under which the variable, net or array `e` is stored.
+    fn force_storage_name(&mut self, e: &Expression) -> Option<String> {
+        let name = self.flat_member_name(e)?;
+        let relative = name
+            .strip_prefix(&*self.module.name)
+            .and_then(|s| s.strip_prefix('.'))
+            .map(str::to_owned);
+        let hinted = self
+            .name_resolve_hint
+            .borrow()
+            .as_ref()
+            .map(|h| format!("{h}.{name}"));
+        [relative, Some(name), hinted]
+            .into_iter()
+            .flatten()
+            .find(|n| self.signal_name_to_id.contains_key(n.as_str()) || self.has_array_entry(n))
+    }
+
     /// Whether evaluating each index of the `release` or `deassign` target
     /// `lv` only gives its value (`index_is_pure`), in each member of a
     /// concatenation and in the selects of a hierarchical name too.
@@ -1550,10 +1692,7 @@ impl Simulator {
     /// an index selects nothing (§11.5.1), where `to_i64` reads it as 0.
     fn force_index(&mut self, e: &Expression) -> Option<i64> {
         let v = self.eval_expr(e);
-        if v.has_xz() {
-            return None;
-        }
-        v.to_i64()
+        select_bound(&v)
     }
 
     /// §10.6.2, §23.3.3: a whole net that a collapsed port connection shares
@@ -2467,7 +2606,7 @@ impl Simulator {
     }
 
     /// `v` as a sized binary literal.
-    fn bits_literal(v: &Value, span: crate::ast::Span) -> Expression {
+    pub(in crate::compiler::simulator) fn bits_literal(v: &Value, span: crate::ast::Span) -> Expression {
         Expression::new(
             ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: Some(v.width),
@@ -2553,7 +2692,25 @@ impl Simulator {
 
     /// §10.6.2 `release` of a net bit/part-select: those bits return to the
     /// net's drivers at once; the net is fully released with its last bit.
+    /// Those a force of the power intent is still on go back to that force
+    /// (IEEE 1801 §4.4).
     pub(in crate::compiler::simulator) fn release_partial(
+        &mut self,
+        sel: (usize, Expression, u32, u32),
+    ) {
+        let (id, bits) = (sel.0, (sel.2, sel.3));
+        if !self.power_forces.contains_key(&id) {
+            return self.lift_partial(sel);
+        }
+        let base = sel.1.clone();
+        if !self.power_forces_whole(Some(id)) {
+            self.lift_partial(sel);
+        }
+        self.resume_power_force_bits(id, &base, bits);
+    }
+
+    /// `release_partial` without going back to a force of the power intent.
+    fn lift_partial(
         &mut self,
         sel: (usize, Expression, u32, u32),
     ) {
@@ -2593,7 +2750,7 @@ impl Simulator {
             // §10.6.1: a procedural `assign` the force held drives the
             // variable again, as after the release of a whole force.
             let proc_assign_was_active = self.proc_assign_signals.contains_key(&id);
-            self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
+            self.lift_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
             // §23.3.3: a net a collapsed port shares with a variable takes
             // the variable's stores back.
             if let Some(v) = restore.or(released_value)
@@ -3556,7 +3713,7 @@ impl Simulator {
                         && !self.has_queue_var(&*bname)
                         && !self.has_assoc_entry(&*bname)
                     {
-                        let idx = self.eval_expr(index).to_i64()?;
+                        let idx = self.eval_expr(index).to_index()?;
                         if let Some(id) = self.get_array_elem_id(&bname, idx) {
                             // A packed-arena cell is pinned inside the arena
                             // (`force_cell` / `release_cell`), not through the
@@ -3596,7 +3753,7 @@ impl Simulator {
             && bh.path.iter().all(|s| s.selects.is_empty())
         {
             let bn = self.resolve_hier_name(bh);
-            let idx = self.eval_expr(index).to_i64()?;
+            let idx = self.eval_expr(index).to_index()?;
             format!("{}[{}]", bn, idx)
         } else {
             return None;

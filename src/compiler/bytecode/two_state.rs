@@ -3353,6 +3353,7 @@ impl<'a> TsLoweringState<'a> {
             rc[r] = None;
             rneg[r] = None;
             xc[r] = None;
+            xc_sg[r] = false;
             if um_join[r] {
                 um_join[r] = false;
                 um_join_count -= 1;
@@ -4488,7 +4489,10 @@ impl<'a> TsLoweringState<'a> {
             }
             // No-op here: every lowered register is unsigned by construction
             // (signed sources bail below).
-            Insn::ClearSigned(r) => sg[*r as usize] = false,
+            Insn::ClearSigned(r) => {
+                sg[*r as usize] = false;
+                xc_sg[*r as usize] = false;
+            }
             Insn::LoadSignal(d, sig) => {
                 let sig = *sig as usize;
                 // A signed source (an `integer` loop counter, typically) is
@@ -4847,10 +4851,8 @@ impl<'a> TsLoweringState<'a> {
                 });
             }
             // §11.5.1 indexed part-select `base[idx +: w]` / `base[idx -: w]`
-            // with a constant width. The index is runtime; the base is an
-            // X-free two-state pattern, so an out-of-range index truncates the
-            // read to the in-range bits (no x fill). Computed as a dynamic
-            // shift+mask, matching `oob_range_select` on a clean value.
+            // with a constant width and a run-time index, as a dynamic
+            // shift and mask.
             Insn::RangeSelectW(b_range_select_w) => {let (d, base, idx, w, up) = (&b_range_select_w.dest, &b_range_select_w.base, &b_range_select_w.idx, &b_range_select_w.width, &b_range_select_w.up);
                 narrow_reg!(rw, *base, "wide operand (rngselw)");
                 let wi = narrow_reg!(rw, *idx, "wide part-select index");
@@ -4860,6 +4862,12 @@ impl<'a> TsLoweringState<'a> {
                 let w = *w;
                 if w == 0 || w > 64 || rw[*base as usize].unwrap() > 64 {
                     gate!("bare bail at bytecode.rs:range-select-w");
+                }
+                // §11.5.1: a position outside the operand reads x, which
+                // the executors do not form here, so no index may reach one.
+                let inside = u64::from(w) + ts_mask(wi) <= u64::from(rw[*base as usize].unwrap());
+                if !*up || mn!(*idx) || !inside {
+                    gate!("part-select may leave its operand");
                 }
                 def!(rw, *d, w);
                 out.push(TsInsn::RangeSelW {
@@ -5976,6 +5984,9 @@ impl<'a> TsLoweringState<'a> {
                     gate!("signed widening (cmpbranch)");
                 }
                 def!(rw, *tmp, 1);
+                // `===` is `==` on values without x or z only (IEEE 1800-2023
+                // §11.4.5), so the block stays off the x-plane executor.
+                has_case_eq |= matches!(kind, CmpKind::CaseEq);
                 let (d, a, b) = (*tmp as u16, *a as u16, *b as u16);
                 if both_sg && !matches!(kind, CmpKind::Eq | CmpKind::CaseEq | CmpKind::Neq) {
                     let k = match kind {
@@ -6178,9 +6189,13 @@ impl<'a> TsLoweringState<'a> {
                 if w > 64 {
                     gate!("wide signed");
                 }
-                // A folded x constant is never materialized; its flag
-                // means nothing to the folded value.
-                if xc[*r as usize].is_none() {
+                // A folded x constant is never materialized, but a signed one
+                // still extends its top bit, x included, when a store widens
+                // it (§10.7, §11.8.3). The stores zero-extend the fold, so
+                // mark it: the guard above leaves its readers to the VM.
+                if xc[*r as usize].is_some() {
+                    xc_sg[*r as usize] = true;
+                } else {
                     sg[*r as usize] = true;
                 }
             }

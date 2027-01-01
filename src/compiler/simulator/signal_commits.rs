@@ -160,9 +160,7 @@ impl Simulator {
         if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
             && id < self.active_force_signal_epochs.len()
         {
-            self.active_force_signal_epochs[id] =
-                self.active_force_signal_epochs[id].wrapping_add(1);
-            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+            self.bump_force_epoch(id);
         }
         let plan = self.signal_commit_plan.get(id).copied().unwrap_or(3);
         if armed_active && plan & 2 != 0 {
@@ -249,9 +247,7 @@ impl Simulator {
         if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
             && id < self.active_force_signal_epochs.len()
         {
-            self.active_force_signal_epochs[id] =
-                self.active_force_signal_epochs[id].wrapping_add(1);
-            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+            self.bump_force_epoch(id);
         }
         if obs & 1 != 0 {
             self.note_armed_write_masked(id, m);
@@ -1450,9 +1446,7 @@ impl Simulator {
         if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
             && id < self.active_force_signal_epochs.len()
         {
-            self.active_force_signal_epochs[id] =
-                self.active_force_signal_epochs[id].wrapping_add(1);
-            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+            self.bump_force_epoch(id);
         }
         // `raw_bits()` is NOT free: its `Wide` arm (any signal over 64 bits)
         // re-packs up to 64 `LogicBit` bytes one at a time. Its ONLY consumer
@@ -1563,7 +1557,7 @@ impl Simulator {
                             let id = *id as usize;
                             block_writes[bi].insert(id);
                             block_spans[bi].push((id, 0, whole_hi(&self.signal_widths, id)));
-                        } }, Insn::BlockingAssign(id, ..) => {
+                        } }, Insn::BlockingAssign(id, ..) | Insn::BlockingAssignString(id, _) => {
                             let id = *id as usize;
                             block_writes[bi].insert(id);
                             block_spans[bi].push((id, 0, whole_hi(&self.signal_widths, id)));

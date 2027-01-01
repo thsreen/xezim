@@ -1044,6 +1044,33 @@ impl Simulator {
         None
     }
 
+    /// §7.4.5, §12.7.3: `foreach (d[i, j]) body` over the array `name` of
+    /// dynamic rows, each walked at its own size. `j` had no value here, so
+    /// `d[i][j]` read an unknown element.
+    fn dynamic_rows_ok(
+        &mut self,
+        name: &str,
+        vars: &[Option<crate::ast::Identifier>],
+        body: &ConstraintItem,
+    ) -> bool {
+        let Some((var, inner)) = vars.split_first() else {
+            return self.inline_constraint_item_ok(body);
+        };
+        let Some(&(lo, hi)) = self.foreach_check_dims(name, 1).first() else {
+            return true;
+        };
+        (lo..=hi).all(|i| {
+            let binds = var
+                .iter()
+                .map(|v| (v.name.clone(), Self::signed_loop_val(i)))
+                .collect();
+            let saved = self.bind_loop_vars(binds);
+            let ok = self.dynamic_rows_ok(&format!("{name}[{i}]"), inner, body);
+            self.unbind_loop_vars(saved);
+            ok
+        })
+    }
+
     pub(super) fn foreach_check_dims(&self, name: &str, nvars: usize) -> Vec<(i64, i64)> {
         let mut dims: Vec<(i64, i64)> = match self.foreach_dims(name) {
             Some(d) => d.into_iter().map(|(l, r)| (l.min(r), l.max(r))).collect(),
@@ -3517,6 +3544,13 @@ impl Simulator {
                     .iter()
                     .map(|v| v.as_ref().map(|id| id.name.clone()))
                     .collect();
+                if dims.len() < vars.len()
+                    && let Some(&(lo, hi)) = dims.first()
+                    && lo <= hi
+                    && self.has_dynamic_array(&format!("{arr_name}[{lo}]"))
+                {
+                    return self.dynamic_rows_ok(&arr_name, vars, body);
+                }
                 let mut idx: Vec<i64> = dims.iter().map(|&(lo, _)| lo).collect();
                 if dims.iter().any(|&(lo, hi)| hi < lo) {
                     return true;
